@@ -86,7 +86,10 @@ export default function DocumentoEP({ ep, contrato }) {
         <tbody>
           <tr><td colSpan="3" className="d-sec">CÁLCULO IVA</td></tr>
           <Fila glosa="VALOR NO AFECTO A IVA" valor={clp(ep.no_afecto_iva)} sangria dato />
-          <Fila glosa="VALOR AFECTO A IVA" valor={clp(ep.afecto_iva)} sangria />
+          {/* El IVA va sobre el valor de la chatarra antes de los descuentos del
+              EP, como en la factura de compra; por eso el afecto puede ser mayor
+              que el neto a facturar de arriba. */}
+          <Fila glosa={Number(ep.descuentos) > 0 ? 'VALOR AFECTO A IVA (antes de descuentos)' : 'VALOR AFECTO A IVA'} valor={clp(ep.afecto_iva)} sangria />
           <Fila glosa={`IVA ${Number(ep.iva_pct)}%`} valor={clp(ep.iva)} sangria />
           <Fila glosa="TOTAL NETO MÁS IVA" valor={clp(ep.total_con_iva)} fuerte />
         </tbody>

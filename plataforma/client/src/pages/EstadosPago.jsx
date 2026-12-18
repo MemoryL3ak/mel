@@ -325,12 +325,13 @@ export default function EstadosPago() {
               )}
 
               <div className="ep-tot">
-                <span>Bruto <b>{fmtCLP(sel.bruto)}</b></span>
+                {/* En el mismo orden de la factura de compra, para cotejarla línea a línea. */}
+                <span title="Es el neto de la factura de compra: el valor de la chatarra antes de los descuentos del EP.">Bruto <b>{fmtCLP(sel.bruto)}</b></span>
+                <span title="Se calcula sobre el bruto, como en la factura de compra.">IVA {Number(sel.iva_pct)}% <b>{fmtCLP(sel.iva)}</b></span>
+                <span>Total factura <b>{fmtCLP(sel.total_con_iva)}</b></span>
+                <span title="La venta se documenta con factura de compra: el comprador retiene el IVA y lo entera él.">IVA retenido <b>-{fmtCLP(sel.iva)}</b></span>
                 <span>Descuentos <b style={{ color: sel.descuentos ? 'var(--bad-tx)' : undefined }}>-{fmtCLP(sel.descuentos)}</b></span>
-                <span>Neto a facturar <b>{fmtCLP(sel.total)}</b></span>
-                <span title="La venta se documenta con factura de compra: el comprador retiene el IVA y lo entera él.">IVA {Number(sel.iva_pct)}% (retenido) <b>{fmtCLP(sel.iva)}</b></span>
-                <span>Total neto más IVA <b>{fmtCLP(sel.total_con_iva)}</b></span>
-                <span className="gr" title="Es el neto: el IVA lo retiene el comprador y no se transfiere a MEL.">A pagar por transferencia <b>{fmtCLP(sel.a_pagar ?? sel.total)}</b></span>
+                <span className="gr" title="Bruto menos descuentos: el IVA lo retiene el comprador y no se transfiere a MEL.">A pagar por transferencia <b>{fmtCLP(sel.a_pagar ?? sel.total)}</b></span>
               </div>
 
               <button className="btn sm" style={{ marginTop: 14 }} onClick={() => setVerGuias(!verGuias)}>
@@ -469,7 +470,7 @@ export default function EstadosPago() {
         <Field label="Fecha de presentación" hint="Si se deja vacía, se completa sola al enviar el EP a revisión.">
           <DateField value={f.presentado_el || ''} onChange={(e) => setF({ ...f, presentado_el: e.target.value })} />
         </Field>
-        <Field label="Valor no afecto a IVA (CLP)" hint="Parte del neto que no paga IVA. Normalmente 0.">
+        <Field label="Valor no afecto a IVA (CLP)" hint="Parte del bruto que no paga IVA. Normalmente 0.">
           <input type="number" min="0" value={f.no_afecto_iva ?? 0} onChange={(e) => setF({ ...f, no_afecto_iva: e.target.value })} />
         </Field>
         <Field label="Devolución de anticipo del período (CLP)">

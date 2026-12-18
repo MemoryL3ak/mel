@@ -125,7 +125,13 @@ function pub(ep, cfg, acumuladoAnterior = 0) {
   const descuentos = Number(ep.descuentos ?? 0);
   const total = Number(ep.total);
   const noAfecto = Number(ep.no_afecto_iva ?? 0);
-  const afecto = Math.max(total - noAfecto, 0);
+  // El IVA va sobre el bruto, no sobre el neto con descuentos: la factura de
+  // compra se emite por el valor de la chatarra, y los descuentos del EP
+  // (comisiones, pallets, servicios) se rebajan después, del pago. Así cuadra
+  // con la factura (EDP N° 10: neto $242.535.468, IVA $46.081.739, total
+  // $288.617.207, IVA retenido, descuento $13.836.787, a pagar $228.698.681).
+  // Antes se calculaba sobre el neto con descuentos y daba $43.452.749.
+  const afecto = Math.max(bruto - noAfecto, 0);
   const ivaPct = Number(cfg.iva_pct);
   const iva = Math.round((afecto * ivaPct) / 100);
   return {
@@ -138,7 +144,7 @@ function pub(ep, cfg, acumuladoAnterior = 0) {
     afecto_iva: afecto,
     iva_pct: ivaPct,
     iva,
-    total_con_iva: total + iva,
+    total_con_iva: bruto + iva,   // el total de la factura
     // Lo que el comprador transfiere a MEL. La venta de chatarra se documenta
     // con factura de compra: el comprador retiene el IVA y lo entera él, así
     // que el pago es el neto (EDP N° 10: neto y transferencia $228.698.681).
@@ -484,9 +490,14 @@ r.get('/eps/:id/excel', auth('vendor', 'ito', 'coordinador'), ah(async (req, res
     // El IVA lo retiene el comprador (factura de compra): se informa, pero lo
     // que se transfiere a MEL es el neto.
     const v = pub(ep, await contrato());
-    linea([`IVA ${v.iva_pct}% (lo retiene el comprador)`, '', '', v.iva]).getCell(4).numFmt = CLP;
-    linea(['Total neto más IVA', '', '', v.total_con_iva]).getCell(4).numFmt = CLP;
-    linea(['A pagar por transferencia (neto)', '', '', v.a_pagar], true).getCell(4).numFmt = CLP;
+    linea([]);
+    cabecera(res1, ['Como en la factura de compra', '', '', 'CLP']);
+    linea(['Neto de la factura (bruto del EP)', '', '', v.bruto]).getCell(4).numFmt = CLP;
+    linea([`IVA ${v.iva_pct}%`, '', '', v.iva]).getCell(4).numFmt = CLP;
+    linea(['Total de la factura', '', '', v.total_con_iva]).getCell(4).numFmt = CLP;
+    linea(['IVA retenido por el comprador', '', '', -v.iva]).getCell(4).numFmt = CLP;
+    if (v.descuentos) linea(['Descuentos del EP', '', '', -v.descuentos]).getCell(4).numFmt = CLP;
+    linea(['A pagar por transferencia', '', '', v.a_pagar], true).getCell(4).numFmt = CLP;
   }
   if (Math.round(suma('valor')) !== Math.round(Number(ep.bruto))) {
     linea([]);
