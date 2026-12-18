@@ -34,6 +34,7 @@ export default function Publicaciones() {
   const [f, setF] = useState({ componente_id: '', oferta_minima: '', plazo_dias: 15, publicado_el: hoyISO() });
   const [convertir, setConvertir] = useState(null);
   const [ampliar, setAmpliar] = useState(null);
+  const [corregir, setCorregir] = useState(null);   // corrección de fecha y plazo: { p, publicado_el, plazo_dias }
   const [dias, setDias] = useState(15);
   const [buscaComp, setBuscaComp] = useState('');   // buscador del componente a publicar (SKU o nombre)
   const [buscaPub, setBuscaPub] = useState('');     // buscador sobre la lista de publicaciones
@@ -55,10 +56,12 @@ export default function Publicaciones() {
   }, []);
   if (!rows) return <div className="loading">Cargando publicaciones…</div>;
 
-  // Se publica lo que el memo autoriza: confirmado en terreno o todavía «por
-  // identificar». La conciliación en terreno no es requisito (se registra
-  // después); lo que se marcó como no encontrado sí queda fuera.
-  const publicable = (c) => ['planificado', 'por_identificar'].includes(c.estado);
+  // Se publica lo que el memo autoriza, se haya encontrado o no en terreno:
+  // confirmado, todavía «por identificar» o registrado como «no encontrado».
+  // La conciliación en terreno no es requisito: se registra después.
+  const publicable = (c) => ['planificado', 'por_identificar', 'no_encontrado'].includes(c.estado);
+  // Lo que falta en terreno, para avisarlo junto al componente sin frenar la publicación.
+  const NOTA_TERRENO = { por_identificar: 'por identificar', no_encontrado: 'no encontrado en terreno' };
   const disponibles = comps.filter(publicable);
   // El componente elegido (desde el inventario o desde el buscador). Puede ser
   // uno que ya no se puede publicar: se muestra igual, con el motivo, en vez
@@ -66,7 +69,7 @@ export default function Publicaciones() {
   const elegido = f.componente_id ? comps.find((c) => String(c.id) === String(f.componente_id)) ?? null : null;
   const MOTIVO_NO = {
     publicado: 'ya está publicado en el portal', adjudicado: 'ya fue adjudicado', entregado: 'ya fue entregado',
-    no_encontrado: 'se registró como no encontrado en terreno', chatarra: 'ya se convirtió en chatarra',
+    chatarra: 'ya se convirtió en chatarra',
   };
   // Por qué un componente no se puede publicar, con el día de su publicación
   // cuando ya está en el portal.
@@ -133,6 +136,21 @@ export default function Publicaciones() {
     } catch (e) { toast(e.message, true); }
   }
 
+  // Corregir la fecha de una publicación mal digitada (y, si hace falta, su
+  // plazo, que se vuelve a contar desde la fecha corregida).
+  async function corregirPublicacion() {
+    const { p } = corregir;
+    const body = {};
+    if (corregir.publicado_el && corregir.publicado_el !== p.publicado_el) body.publicado_el = corregir.publicado_el;
+    if (p.estado === 'activa' && Number(corregir.plazo_dias) > 0 && Number(corregir.plazo_dias) !== Number(p.plazo_dias)) body.plazo_dias = Number(corregir.plazo_dias);
+    if (!Object.keys(body).length) return toast('No hay cambios que guardar', true);
+    try {
+      await api(`/publicaciones/${p.id}`, { method: 'PATCH', body });
+      toast(`Publicación de ${p.codigo} corregida`);
+      setCorregir(null); load();
+    } catch (e) { toast(e.message, true); }
+  }
+
   async function convertirChatarra() {
     try {
       const r = await api(`/publicaciones/${convertir.id}/convertir`, { method: 'POST' });
@@ -173,6 +191,10 @@ export default function Publicaciones() {
                   {p.estado === 'activa' && p.vencido ? 'Por convertir' : txt}</Chip></td>
                 <td className="num" style={{ whiteSpace: 'nowrap' }}>
                   {p.ofertas > 0 && <button className="btn sm" onClick={() => nav(`/ofertas?pub=${p.id}`)}>Ofertas</button>}{' '}
+                  {['activa', 'adjudicada'].includes(p.estado) && (
+                    <button className="btn sm" onClick={() => setCorregir({ p, publicado_el: p.publicado_el, plazo_dias: p.plazo_dias })}
+                      title="Corregir la fecha de publicación si quedó mal digitada">Corregir fecha</button>
+                  )}{' '}
                   {p.estado === 'activa' && (
                     <button className="btn sm" onClick={() => { setAmpliar(p); setDias(15); }}
                       title="Sumar días al plazo de esta publicación">+ Plazo</button>
@@ -211,7 +233,7 @@ export default function Publicaciones() {
                 <br /><small>
                   {elegido.sitio ? `${elegido.sitio} · ` : ''}{elegido.ubicacion ? `${elegido.ubicacion} · ` : ''}
                   {elegido.valor_referencial != null ? `valor referencial ${fmtUSD(elegido.valor_referencial)}` : 'sin valor referencial'}
-                  {elegido.estado === 'por_identificar' ? ' · por identificar en terreno (se publica igual)' : ''}
+                  {NOTA_TERRENO[elegido.estado] ? ` · ${NOTA_TERRENO[elegido.estado]} (se publica igual)` : ''}
                 </small>
                 {!publicable(elegido) && <><br /><b>No se puede publicar: {motivoNo(elegido)}.</b></>}
               </span>
@@ -220,7 +242,7 @@ export default function Publicaciones() {
             </div>
           </Field>
         ) : (
-          <Field label="Componente" hint={`Busque por SKU o por parte del nombre y elija uno: hay ${disponibles.length} componente(s) del inventario disponibles para publicar. La confirmación en terreno no es requisito: se registra después, desde el inventario o el memo.`}>
+          <Field label="Componente" hint={`Busque por SKU o por parte del nombre y elija uno: hay ${disponibles.length} componente(s) del inventario disponibles para publicar. Se publica se haya encontrado o no en terreno: la confirmación se registra después, desde el inventario o el memo.`}>
             <input type="search" value={buscaComp} onChange={(e) => setBuscaComp(e.target.value)} autoFocus
               placeholder="SKU, nombre o especificación" aria-label="Buscar componente" />
             {!palabras.length && disponibles.length === 0 ? (
@@ -232,7 +254,7 @@ export default function Publicaciones() {
                 {encontrados.slice(0, 12).map((c) => (
                   <button type="button" key={c.id} className="lista-comp-item" onClick={() => setF({ ...f, componente_id: String(c.id) })}>
                     <span className="mono">{c.codigo}</span>
-                    <span><b>{c.nombre}</b>{c.sitio && <small> · {c.sitio}</small>}{c.estado === 'por_identificar' && <small> · por identificar</small>}</span>
+                    <span><b>{c.nombre}</b>{c.sitio && <small> · {c.sitio}</small>}{NOTA_TERRENO[c.estado] && <small> · {NOTA_TERRENO[c.estado]}</small>}</span>
                     <span className="mono" style={{ marginLeft: 'auto', color: 'var(--muted)' }}>{c.valor_referencial != null ? fmtUSD(c.valor_referencial) : ''}</span>
                   </button>
                 ))}
@@ -305,7 +327,7 @@ export default function Publicaciones() {
                   <input type="checkbox" checked={!!lote.sel[c.id]}
                     onChange={(e) => setLote({ ...lote, sel: { ...lote.sel, [c.id]: e.target.checked } })} />
                   <span className="mono">{c.codigo}</span>
-                  <span><b>{c.nombre}</b>{c.sitio && <small> · {c.sitio}</small>}{c.estado === 'por_identificar' && <small> · por identificar</small>}</span>
+                  <span><b>{c.nombre}</b>{c.sitio && <small> · {c.sitio}</small>}{NOTA_TERRENO[c.estado] && <small> · {NOTA_TERRENO[c.estado]}</small>}</span>
                   <span className="mono" style={{ marginLeft: 'auto', color: 'var(--muted)' }}>{c.valor_referencial != null ? fmtUSD(c.valor_referencial) : ''}</span>
                 </label>
               ))}
@@ -326,6 +348,44 @@ export default function Publicaciones() {
               <small>Cada publicación rechaza las ofertas bajo el valor referencial de su componente. Sin marcar, no hay mínimo.</small>
             </span>
           </label>
+        </>)}
+      </Modal>
+
+      <Modal open={!!corregir} title={corregir && `Corregir publicación · ${corregir.p.codigo}`} onClose={() => setCorregir(null)}
+        footer={<>
+          <button className="btn" onClick={() => setCorregir(null)}>Cancelar</button>
+          <button className="btn primary" onClick={corregirPublicacion}>Guardar</button>
+        </>}>
+        {corregir && (<>
+          <p style={{ marginTop: 0 }}>
+            <b>{corregir.p.componente}</b> figura publicado el <b className="mono">{corregir.p.publicado_el}</b>
+            {corregir.p.estado === 'activa' && <>, en el <b>día {corregir.p.dia} de {corregir.p.plazo_dias}</b></>}.
+          </p>
+          <Field label="Fecha de publicación" hint="La fecha real en que se publicó. No puede ser futura.">
+            <DateField value={corregir.publicado_el} onChange={(e) => setCorregir({ ...corregir, publicado_el: e.target.value })} />
+          </Field>
+          {corregir.p.estado === 'activa' && (<>
+            <Field label="Plazo total (días)"
+              hint={corregir.p.ampliado > 0
+                ? `Hoy son ${corregir.p.plazo_base} días + ${corregir.p.ampliado} de ampliación. Si la ampliación se hizo solo para compensar la fecha mal puesta, vuelva al plazo que corresponde (normalmente 15).`
+                : 'Se cuenta desde la fecha de publicación. Cámbielo solo si también quedó mal.'}>
+              <input type="number" min="1" max="730" value={corregir.plazo_dias} onChange={(e) => setCorregir({ ...corregir, plazo_dias: e.target.value })} />
+            </Field>
+            {(() => {
+              const f = corregir.publicado_el;
+              const plazo = Number(corregir.plazo_dias) || 0;
+              if (!f || !plazo) return null;
+              const dia = Math.floor((new Date(hoyISO() + 'T12:00:00') - new Date(f + 'T12:00:00')) / 86400000);
+              const quedan = plazo - dia;
+              return (
+                <small style={{ color: quedan <= 0 ? 'var(--bad-tx)' : 'var(--muted)', fontWeight: quedan <= 0 ? 700 : 400 }}>
+                  {dia < 0 ? 'La fecha no puede ser futura.'
+                    : quedan <= 0 ? `Con estos datos el plazo ya estaría cumplido (día ${dia} de ${plazo}) y la publicación pasaría a chatarra: no se puede guardar así.`
+                      : `Quedaría en el día ${dia} de ${plazo} · ${quedan} día(s) por delante.`}
+                </small>
+              );
+            })()}
+          </>)}
         </>)}
       </Modal>
 

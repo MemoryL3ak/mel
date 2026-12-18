@@ -153,7 +153,7 @@ async function chatarra(anio, periodos, sel) {
 async function obsoletos(anio) {
   if (!tiene.obsoletos) return null;
   const desde = `${anio}-01-01`, hasta = `${anio}-12-31`;
-  const [comps, pubs, ofertas, adjs, compradores] = await Promise.all([
+  const [comps, pubs, ofertas, adjsTodas, compradores] = await Promise.all([
     q(supa.from('componentes').select('estado, cant_comprometida')),
     q(supa.from('publicaciones').select('id, componente_id, publicado_el, cerrada_el, estado, plazo_dias, plazo_ampliado_dias')
       .gte('publicado_el', desde).lte('publicado_el', hasta)),
@@ -162,6 +162,9 @@ async function obsoletos(anio) {
       .gte('creado_el', `${desde}T00:00:00Z`).lte('creado_el', `${hasta}T23:59:59Z`)),
     q(supa.from('compradores').select('id, dd_estado')),
   ]);
+
+  // Una adjudicación anulada no es una venta: no suma ingresos ni comisión.
+  const adjs = adjsTodas.filter((a) => a.estado !== 'anulada');
 
   const ORDEN_INV = ['por_identificar', 'planificado', 'publicado', 'adjudicado', 'entregado'];
   const NOMBRE_INV = { por_identificar: 'Por identificar', planificado: 'Confirmado en terreno', publicado: 'Publicado', adjudicado: 'Adjudicado', entregado: 'Entregado', no_encontrado: 'No encontrado', chatarra: 'Convertido a chatarra' };
@@ -185,10 +188,18 @@ async function obsoletos(anio) {
   // equivalente en dólares congelado al ofertar.
   const ofertaDe = new Map(ofertas.map((o) => [o.id, o]));
   const usdDe = (a) => { const o = ofertaDe.get(a.oferta_id); return o?.moneda === 'CLP' ? num(o.monto_usd) : num(a.monto); };
+  // La comisión se guarda en la moneda de la oferta ganadora: la de una venta
+  // en pesos se lleva a dólares con el mismo cambio congelado de la oferta
+  // (antes se sumaba el monto en pesos como si fueran dólares).
+  const comisionUsdDe = (a) => {
+    const o = ofertaDe.get(a.oferta_id);
+    if (o?.moneda !== 'CLP') return num(a.comision_monto);
+    return num(o.monto) > 0 ? Math.round((num(a.comision_monto) * num(o.monto_usd) / num(o.monto)) * 100) / 100 : 0;
+  };
   const ingresos = {
     adjudicaciones: adjs.length,
     usd: adjs.reduce((a, x) => a + usdDe(x), 0),
-    comision_usd: adjs.reduce((a, x) => a + num(x.comision_monto), 0),
+    comision_usd: adjs.reduce((a, x) => a + comisionUsdDe(x), 0),
     pagadas: adjs.filter((x) => x.pago_el).length, entregadas: adjs.filter((x) => x.entregado_el).length,
     dias_promedio_pago: redondear(promedio(adjs.map((x) => dias(x.creado_el, x.pago_el)))),
     dias_promedio_retiro: redondear(promedio(adjs.map((x) => dias(x.pago_el, x.entregado_el)))),
@@ -213,13 +224,13 @@ async function obsoletos(anio) {
       mes: `${anio}-${String(m + 1).padStart(2, '0')}`, etiqueta, nombre: `${MESES[m]} ${anio}`,
       adjudicadas: c.filter((p) => p.estado === 'adjudicada').length, convertidas: c.filter((p) => p.estado === 'convertida').length,
       canceladas: c.filter((p) => p.estado === 'cancelada').length, publicadas: pubs.filter((p) => mes(p.publicado_el) === m).length,
-      usd: a.reduce((s, x) => s + usdDe(x), 0), comision_usd: a.reduce((s, x) => s + num(x.comision_monto), 0),
+      usd: a.reduce((s, x) => s + usdDe(x), 0), comision_usd: a.reduce((s, x) => s + comisionUsdDe(x), 0),
     };
   });
 
   return {
     inventario, publicaciones, ingresos, compradores: compradoresR, serie,
-    adjudicaciones: adjs.map((a) => ({ cert_folio: a.cert_folio, fecha: a.creado_el?.slice(0, 10), estado: a.estado, usd: usdDe(a), comision_usd: num(a.comision_monto),
+    adjudicaciones: adjs.map((a) => ({ cert_folio: a.cert_folio, fecha: a.creado_el?.slice(0, 10), estado: a.estado, usd: usdDe(a), comision_usd: comisionUsdDe(a),
       pago_el: a.pago_el?.slice(0, 10) ?? null, entregado_el: a.entregado_el?.slice(0, 10) ?? null })),
     lista_publicaciones: pubs.map((p) => ({ publicado_el: p.publicado_el, cerrada_el: p.cerrada_el?.slice(0, 10) ?? null, estado: p.estado,
       plazo: num(p.plazo_dias) + num(p.plazo_ampliado_dias), dias: dias(p.publicado_el, p.cerrada_el?.slice(0, 10) ?? hoy()) == null ? null : Math.round(dias(p.publicado_el, p.cerrada_el?.slice(0, 10) ?? hoy())) })),

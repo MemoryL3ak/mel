@@ -288,7 +288,16 @@ function cambioDesdeElCierre(cerrado = [], vivo = []) {
     if (!y) return true;
     // Los cierres antiguos pueden no traer todas las cifras: se compara lo que
     // ambos tienen, redondeado a la décima.
-    return CAMPOS_CIERRE.some((c) => c in x && c in y && Math.round(Number(x[c]) * 10) !== Math.round(Number(y[c]) * 10));
+    return CAMPOS_CIERRE.some((c) => {
+      if (!(c in x) || !(c in y)) return false;
+      // El monto se compara con una holgura de 1 en 10.000: desde dic-2026 el
+      // valor de cada guía sale del precio por kilo con dos decimales (como en
+      // la guía de MEL) y las semanas ya cerradas se mueven unos pesos por ese
+      // redondeo, sin que nada haya cambiado de verdad. Una corrección de
+      // kilos, de precio o de dólar mueve mucho más que eso.
+      if (c === 'monto_lanegra') return Math.abs(Number(x[c]) - Number(y[c])) > Math.max(Math.abs(Number(y[c])) / 10000, 1);
+      return Math.round(Number(x[c]) * 10) !== Math.round(Number(y[c]) * 10);
+    });
   });
 }
 

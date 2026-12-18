@@ -5,6 +5,9 @@ import { DateField, Chip, Empty, Field, Modal, PageHead, agruparPorGuia, useToas
 import DocumentoEP from '../DocumentoEP.jsx';
 import BotonDocs from '../BotonDocs.jsx';
 
+// Precios unitarios, dólar y montos en dólares: siempre con dos decimales.
+const dec2 = (v) => Number(v).toLocaleString('es-CL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 const CHIP = {
   generado: ['neutral', 'Generado'], en_revision: ['warn', 'En revisión'], con_ajustes: ['bad', 'Con ajustes'],
   firmado: ['info', 'Firmado'], facturado: ['info', 'Facturado'], pagado: ['warn', 'Pagado'], conciliado: ['ok', 'Conciliado'],
@@ -325,8 +328,9 @@ export default function EstadosPago() {
                 <span>Bruto <b>{fmtCLP(sel.bruto)}</b></span>
                 <span>Descuentos <b style={{ color: sel.descuentos ? 'var(--bad-tx)' : undefined }}>-{fmtCLP(sel.descuentos)}</b></span>
                 <span>Neto a facturar <b>{fmtCLP(sel.total)}</b></span>
-                <span>IVA {Number(sel.iva_pct)}% <b>{fmtCLP(sel.iva)}</b></span>
-                <span className="gr">Total con IVA <b>{fmtCLP(sel.total_con_iva)}</b></span>
+                <span title="La venta se documenta con factura de compra: el comprador retiene el IVA y lo entera él.">IVA {Number(sel.iva_pct)}% (retenido) <b>{fmtCLP(sel.iva)}</b></span>
+                <span>Total neto más IVA <b>{fmtCLP(sel.total_con_iva)}</b></span>
+                <span className="gr" title="Es el neto: el IVA lo retiene el comprador y no se transfiere a MEL.">A pagar por transferencia <b>{fmtCLP(sel.a_pagar ?? sel.total)}</b></span>
               </div>
 
               <button className="btn sm" style={{ marginTop: 14 }} onClick={() => setVerGuias(!verGuias)}>
@@ -339,7 +343,7 @@ export default function EstadosPago() {
               )}
               {verGuias && (
                 <div className="tbl-wrap" style={{ marginTop: 10, maxHeight: 340, overflowY: 'auto' }}><table>
-                  <thead><tr><th>Guía</th><th>Guía MEL</th><th>Fecha</th><th>Categoría</th><th className="num">Kg</th><th className="num">$/kg</th><th className="num">Valor</th></tr></thead>
+                  <thead><tr><th>Guía</th><th>Guía MEL</th><th>Fecha</th><th>Categoría</th><th className="num">Kg</th><th className="num">USD/TM</th><th className="num">Dólar</th><th className="num">$/kg</th><th className="num">Valor</th></tr></thead>
                   <tbody>
                     {(() => {
                       const fila = (g, hija = false) => (
@@ -352,7 +356,9 @@ export default function EstadosPago() {
                             {g.componente_codigo && <><br /><small style={{ color: 'var(--muted)' }}><span className="mono">SKU {g.componente_codigo}</span>{g.componente_nombre ? ` · ${g.componente_nombre}` : ''}</small></>}
                           </td>
                           <td className="num">{fmtKg(g.kg)}</td>
-                          <td className="num mono">{g.precio_kg != null ? `$ ${g.precio_kg}` : '—'}</td>
+                          <td className="num mono">{g.precio_usd_tm != null ? dec2(g.precio_usd_tm) : '—'}</td>
+                          <td className="num mono">{g.dolar != null ? dec2(g.dolar) : '—'}</td>
+                          <td className="num mono">{g.precio_kg != null ? `$ ${dec2(g.precio_kg)}` : '—'}</td>
                           <td className="num">{fmtCLP(g.valor)}</td>
                         </tr>
                       );
@@ -550,20 +556,26 @@ export default function EstadosPago() {
         </>}>
         {sel && (() => {
           const monto = Number(f.monto);
-          const dif = monto > 0 ? monto - Number(sel.total_con_iva) : null;
+          // Se coteja contra el neto: el IVA lo retiene el comprador (factura de
+          // compra) y no forma parte de la transferencia a MEL.
+          const aPagar = Number(sel.a_pagar ?? sel.total);
+          const dif = monto > 0 ? monto - aPagar : null;
           return (
             <>
               <div className="cotejo">
-                <span><small>Total con IVA del EP</small><b className="mono">{fmtCLP(sel.total_con_iva)}</b></span>
+                <span><small>A pagar (neto del EP)</small><b className="mono">{fmtCLP(aPagar)}</b></span>
                 <span className="vs">frente a</span>
                 <span><small>Transferido</small><b className="mono">{monto > 0 ? fmtCLP(monto) : '— pendiente —'}</b></span>
               </div>
               {dif != null && dif !== 0 && (
                 <div className={`dif-live ${dif < 0 ? 'bad' : 'ok'}`}>
                   Diferencia: <b>{dif > 0 ? '+' : ''}{fmtCLP(dif)}</b>
-                  {dif < 0 ? ' — el pago no cubre el total: el Coordinador exigirá una explicación al conciliar.' : ' — se transfirió más que el total del EP.'}
+                  {dif < 0 ? ' — el pago no cubre el neto: el Coordinador exigirá una explicación al conciliar.' : ' — se transfirió más que el neto del EP.'}
                 </div>
               )}
+              <small style={{ color: 'var(--muted)', display: 'block', margin: '6px 0 10px' }}>
+                El IVA ({fmtCLP(sel.iva)}) lo retiene el comprador en la factura de compra, por eso no se suma a la transferencia.
+              </small>
             </>
           );
         })()}

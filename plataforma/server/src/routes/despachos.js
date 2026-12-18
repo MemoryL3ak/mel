@@ -54,6 +54,14 @@ export const TIPO_DESCUENTO = {
   clp: 'Monto fijo en pesos',
 };
 
+// Precio por kilo en pesos de una guía valorizada en USD/TM, con dos decimales:
+// así lo calcula la guía de despacho de MEL (USD 175,30/TM a $969,80 son
+// $170,01 por kilo). Devuelve null si falta el precio o el dólar.
+export function precioKgClp(precio_usd_tm, dolar) {
+  if (precio_usd_tm == null || dolar == null) return null;
+  return Math.round(Number((Number(precio_usd_tm) * Number(dolar) / 10).toFixed(6))) / 100;
+}
+
 // Valoriza una recepción: primero los kilos descontados, después el precio, y
 // sobre ese valor los descuentos porcentuales y de monto fijo. El orden importa
 // y es el del contrato: no se descuenta dos veces lo mismo.
@@ -66,14 +74,23 @@ export function valorizar({ kg, precio_usd_tm, precio_usd, precio_kg, dolar, des
   // El contrato está en USD por tonelada métrica. La conversión ocurre aquí y
   // no al guardar el precio, para que la tabla conserve la cifra del contrato
   // tal como fue pactada.
+  //
+  // El valor en pesos sale del precio por kilo con dos decimales por los kilos,
+  // igual que en la guía de despacho de MEL ($170,01 × 655 kg = $111.357). Antes
+  // se multiplicaba sin redondear el precio unitario y cada guía quedaba unos
+  // pesos distinta de su documento ($111.354). Se opera en centavos y décimas
+  // de kilo, con enteros, para que el redondeo no dependa de la coma flotante.
+  // El valor en dólares, con dos decimales, sigue saliendo del precio en USD.
   if (precio_usd_tm != null && dolar != null) {
     const bruto = (kgNeto / 1000) * Number(precio_usd_tm);
     const usd = Math.max(bruto * (1 - pct / 100) - suma('usd') - clp / dolar, 0);
+    const centavosKg = Math.round(precioKgClp(precio_usd_tm, dolar) * 100);
+    const brutoClp = (centavosKg * Math.round(kgNeto * 10)) / 1000;
     return {
       kg_neto: kgNeto,
-      valor_usd: Math.round(usd * 10000) / 10000,
-      valor: Math.round(usd * dolar),
-      bruto_usd: Math.round(bruto * 10000) / 10000,
+      valor_usd: Math.round(usd * 100) / 100,
+      valor: Math.round(Math.max(brutoClp * (1 - pct / 100) - suma('usd') * dolar - clp, 0)),
+      bruto_usd: Math.round(bruto * 100) / 100,
     };
   }
 
@@ -705,7 +722,7 @@ r.post('/despachos/:id/recepcionar', auth('vendor', 'ito', 'coordinador'),
     observado ? (regla ? 'Recepción observada en La Negra (diferencia por acordar)' : 'Recepción observada en La Negra (dif. > 2%)')
       : 'Recepción validada en La Negra',
     `${row.guia} · ${kg} kg${fechaRecepcion ? ` · recibida el ${fechaRecepcion}` : ''}${rige}${descuentos.length ? ` · ${descuentos.length} descuento(s)` : ''}` +
-    `${precioTm != null ? ` · USD ${precioTm}/TM (${conMadera ? 'con' : 'sin'} madera) a $${dol.valor}`
+    `${precioTm != null ? ` · USD ${Number(precioTm).toFixed(2)}/TM (${conMadera ? 'con' : 'sin'} madera) a $${Number(dol.valor).toFixed(2)} ($${precioKgClp(precioTm, dol.valor).toFixed(2)}/kg)`
       : dol ? ` · USD ${precio.precio_usd}/kg a $${dol.valor}` : ''}`
     // Dólar de otro día: queda provisorio y corregirDolarRecepciones() lo
     // reemplaza cuando se publique el de la fecha de la guía.

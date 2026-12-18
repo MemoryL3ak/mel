@@ -1117,16 +1117,19 @@ export default function Despachos() {
                   <span style={{ color: 'var(--muted)', fontSize: 12 }}> · {REGLA[detalle.regla_peso][1].toLowerCase()}</span></div>
               )}
               <div><small style={{ color: 'var(--muted)' }}>Precio congelado</small><br />
-                <b>{detalle.precio_usd_tm != null ? `USD ${detalle.precio_usd_tm}/TM`
+                <b>{detalle.precio_usd_tm != null ? `USD ${usd(detalle.precio_usd_tm)}/TM`
                   : detalle.precio_usd != null ? `USD ${detalle.precio_usd}/kg`
-                  : detalle.precio_kg != null ? `$ ${detalle.precio_kg}/kg` : '—'}</b>
+                  : detalle.precio_kg != null ? `$ ${usd(detalle.precio_kg)}/kg` : '—'}</b>
                 {detalle.con_madera != null && (
                   <span style={{ color: 'var(--muted)', fontSize: 12 }}>
                     {' '}· {detalle.con_madera ? 'con madera (alt. B)' : 'sin madera (alt. A)'}</span>
                 )}
-                {detalle.dolar != null && <span style={{ color: 'var(--muted)', fontSize: 12 }}> · dólar $ {detalle.dolar}</span>}</div>
+                {detalle.dolar != null && <span style={{ color: 'var(--muted)', fontSize: 12 }}> · dólar $ {usd(detalle.dolar)}</span>}
+                {detalle.precio_usd_tm != null && detalle.dolar != null && (
+                  <span style={{ color: 'var(--muted)', fontSize: 12 }}> · $ {usd(Math.round(detalle.precio_usd_tm * detalle.dolar / 10) / 100)}/kg</span>
+                )}</div>
               <div><small style={{ color: 'var(--muted)' }}>Valorización</small><br /><b>{fmtCLP(detalle.valor)}</b>
-                {detalle.valor_usd != null && <span style={{ color: 'var(--muted)', fontSize: 12 }}> · USD {detalle.valor_usd}</span>}</div>
+                {detalle.valor_usd != null && <span style={{ color: 'var(--muted)', fontSize: 12 }}> · USD {usd(detalle.valor_usd)}</span>}</div>
             </div>
 
             {(detalle.transportista || detalle.patente_tracto) && (

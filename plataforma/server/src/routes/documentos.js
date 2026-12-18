@@ -11,7 +11,7 @@ import { tiene } from '../esquema.js';
 import { randomBytes } from 'node:crypto';
 import {
   BUCKET, MIME, HITOS, catalogoHitos, tiposDe, puedeVer, puedeCargar,
-  vencimiento, rotulos, faltantes, esVideo, MAX_DIRECTO, CARPETA_SUBIDAS,
+  vencimiento, rotulos, faltantes, esVideo, MAX_DIRECTO, CARPETA_SUBIDAS, GENERAL_ID,
 } from '../documental.js';
 
 const r = Router();
@@ -288,9 +288,15 @@ r.post('/documentos', INTERNO, recibir, ah(async (req, res) => {
   if (!tipo || !tipo.activo) return res.status(400).json({ error: 'Seleccione un tipo documental válido' });
   if (!puedeCargar(tipo, req.user.role)) return res.status(403).json({ error: 'Su perfil no carga este tipo de documento' });
 
-  const refId = Number(b.ref_id) || 0;
-  const [ent] = refId ? await HITOS[tipo.hito].listar([refId]) : [];
+  // Un documento general no se vincula a ningún movimiento: cuelga del
+  // registro fijo del hito y, como no hay hito que lo distinga, exige título.
+  const general = !!HITOS[tipo.hito]?.sinEntidad;
+  const refId = general ? GENERAL_ID : Number(b.ref_id) || 0;
+  const [ent] = general || refId ? await HITOS[tipo.hito].listar([refId]) : [];
   if (!ent) return res.status(400).json({ error: `Seleccione el ${HITOS[tipo.hito].nombre.toLowerCase()} al que corresponde el documento` });
+  if (general && !String(b.titulo || '').trim()) {
+    return res.status(400).json({ error: 'Indique un título: es lo que identifica a un documento sin movimiento asociado' });
+  }
 
   const venceEl = String(b.vence_el || '').trim() || null;
   if (venceEl && !FECHA.test(venceEl)) return res.status(400).json({ error: 'Fecha de vencimiento inválida' });
@@ -299,6 +305,7 @@ r.post('/documentos', INTERNO, recibir, ah(async (req, res) => {
   if (!req.files?.length && !subidos.length) return res.status(400).json({ error: 'Adjunte al menos un archivo' });
 
   const titulo = String(b.titulo || '').trim() || `${tipo.nombre} · ${ent.label}`;
+  const rotulo = general ? titulo : ent.label;
   const doc = await q(supa.from('documentos').insert({
     folio: await folio('DOC'), tipo: tipo.codigo, hito: tipo.hito, ref_id: refId, ref_label: ent.label,
     titulo, vence_el: tipo.vence ? venceEl : null, creado_por: req.user.name,
@@ -314,7 +321,7 @@ r.post('/documentos', INTERNO, recibir, ah(async (req, res) => {
     nota: String(b.nota || '').trim() || null, subido_por: req.user.name, subido_rol: req.user.role,
   }).select('id').single());
   await audit(req.user.name, req.user.role, 'Cargó documento al repositorio',
-    `${doc.folio} · ${tipo.nombre} · ${ent.label}${doc.vence_el ? ` · vence ${doc.vence_el}` : ''}`);
+    `${doc.folio} · ${tipo.nombre} · ${rotulo}${doc.vence_el ? ` · vence ${doc.vence_el}` : ''}`);
   res.json({ ...doc, fallidos: (req.files?.length ?? 0) + subidos.length - archivos.length });
 }));
 

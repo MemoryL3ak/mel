@@ -286,7 +286,7 @@ r.get('/componentes', VE, ah(async (req, res) => {
     q(supa.from('componentes').select('*').order('id', { ascending: false })),
     q(supa.from('sitios').select('id,codigo,nombre')),
     q(supa.from('publicaciones').select('*').eq('estado', 'activa')),
-    q(supa.from('adjudicaciones').select('*').neq('estado', 'entregada')),
+    q(supa.from('adjudicaciones').select('*').in('estado', ['adjudicada', 'pagada'])),
   ]);
   const sitio = new Map(sitios.map((s) => [s.id, s]));
   const pubDe = new Map(pubs.map((p) => [p.componente_id, p]));
@@ -517,11 +517,12 @@ r.post('/componentes/:id/terreno', OP, ah(async (req, res) => {
     return res.status(400).json({ error: 'Indique por qué el componente no se encontró en terreno' });
   }
   // Publicar no espera a esta conciliación, así que un componente publicado o
-  // adjudicado también se cuenta en terreno; su estado no se toca. Lo que no
-  // apareció solo se registra antes de publicar: después, primero se cancela.
+  // adjudicado también se cuenta en terreno; su estado no se toca. Uno
+  // publicado puede registrarse como no encontrado y seguir publicado (se
+  // publica haya aparecido o no); lo ya adjudicado o entregado, no.
   const avanzado = ['publicado', 'adjudicado', 'entregado'].includes(c.estado);
-  if (avanzado && !encontrado) {
-    return res.status(409).json({ error: 'El componente ya está publicado: cancele la publicación antes de registrarlo como no encontrado' });
+  if (!encontrado && ['adjudicado', 'entregado'].includes(c.estado)) {
+    return res.status(409).json({ error: 'El componente ya fue adjudicado: no se puede registrar como no encontrado' });
   }
   // La cantidad encontrada puede ser menor a la comprometida: el memo declara
   // 10 y en el patio aparecen 8. Esa diferencia es justamente lo que hay que
@@ -950,6 +951,24 @@ r.post('/componentes/:id/clasificar', OP, ah(async (req, res) => {
 
 /* ============================ publicaciones ============================ */
 
+// Estados del inventario desde los que un componente se puede publicar.
+const PUBLICABLE = ['planificado', 'por_identificar', 'no_encontrado'];
+
+// Estado al que vuelve un componente cuando deja de estar publicado, según lo
+// que se registró en terreno: sin contar, «por identificar»; contado en cero,
+// «no encontrado»; con unidades (o confirmado antes de que existieran las
+// cantidades), «planificado».
+function estadoSinPublicar(c) {
+  if (!tiene.memos) return 'planificado';
+  const enc = c.cant_encontrada == null ? null : Number(c.cant_encontrada);
+  if (enc === 0 && !c.encontrado_el) return 'no_encontrado';
+  return enc != null || c.encontrado_el != null || c.nota_terreno != null ? 'planificado' : 'por_identificar';
+}
+
+// Fecha AAAA-MM-DD que además existe en el calendario (2026-02-31 no pasa).
+const fechaValida = (f) => /^\d{4}-\d{2}-\d{2}$/.test(f) && !Number.isNaN(new Date(f + 'T12:00:00').getTime())
+  && new Date(f + 'T12:00:00').toISOString().slice(0, 10) === f;
+
 async function vistaPublicacion(p, comp, conteo) {
   const dia = diasDesde(p.publicado_el);
   const plazo = plazoTotal(p);
@@ -969,11 +988,17 @@ r.get('/publicaciones', OP, ah(async (_req, res) => {
   const [pubs, comps, ofertas] = await Promise.all([
     q(supa.from('publicaciones').select('*').order('id', { ascending: false })),
     q(supa.from('componentes').select('id,codigo,nombre,especificaciones')),
-    q(supa.from('ofertas').select('publicacion_id')),
+    q(supa.from('ofertas').select('publicacion_id,estado')),
   ]);
   const compById = new Map(comps.map((c) => [c.id, c]));
+  // En una publicación activa, una oferta descartada es la de una adjudicación
+  // que se anuló: ya no está sobre la mesa y no se cuenta.
+  const activas = new Set(pubs.filter((p) => p.estado === 'activa').map((p) => p.id));
   const conteo = new Map();
-  for (const o of ofertas) conteo.set(o.publicacion_id, (conteo.get(o.publicacion_id) ?? 0) + 1);
+  for (const o of ofertas) {
+    if (o.estado === 'descartada' && activas.has(o.publicacion_id)) continue;
+    conteo.set(o.publicacion_id, (conteo.get(o.publicacion_id) ?? 0) + 1);
+  }
   const filas = await Promise.all(pubs.map((p) => vistaPublicacion(p, compById.get(p.componente_id), conteo.get(p.id))));
   res.json(filas);
 }));
@@ -984,11 +1009,11 @@ r.post('/publicaciones', OP, ah(async (req, res) => {
   if (!componente_id) return res.status(400).json({ error: 'Elija el componente a publicar' });
   const comp = await q(supa.from('componentes').select('*').eq('id', componente_id).single());
   // La confirmación en terreno no es requisito: el memo ya autoriza la venta y
-  // un componente «por identificar» se publica igual; las unidades se cuentan
-  // después. Lo que se registró como no encontrado sí queda fuera.
+  // el componente se publica igual, esté «por identificar» o registrado como
+  // «no encontrado» (observación de MEL, dic-2026). Las unidades se cuentan
+  // después.
   if (comp.estado === 'publicado') return res.status(409).json({ error: 'El componente ya está publicado' });
   if (['adjudicado', 'entregado'].includes(comp.estado)) return res.status(409).json({ error: 'El componente ya fue adjudicado' });
-  if (comp.estado === 'no_encontrado') return res.status(409).json({ error: 'El componente se registró como no encontrado en terreno: corrija su identificación antes de publicarlo' });
   if (comp.estado === 'chatarra') return res.status(409).json({ error: 'El componente ya se convirtió en chatarra' });
   if (publicado_el && !/^\d{4}-\d{2}-\d{2}$/.test(publicado_el)) return res.status(400).json({ error: 'Fecha inválida' });
   const plazo = Number(plazo_dias) > 0 ? Number(plazo_dias) : 15;
@@ -1027,7 +1052,7 @@ r.post('/publicaciones/masivo', OP, ah(async (req, res) => {
 
   const comps = await q(supa.from('componentes').select('id,codigo,nombre,estado,valor_referencial').in('id', ids));
   if (comps.length !== ids.length) return res.status(409).json({ error: 'Alguno de los componentes elegidos ya no está en el inventario. Actualice la página y vuelva a elegir.' });
-  const fuera = comps.filter((c) => !['planificado', 'por_identificar'].includes(c.estado));
+  const fuera = comps.filter((c) => !PUBLICABLE.includes(c.estado));
   if (fuera.length) {
     return res.status(409).json({
       error: `No se publicó nada: ${fuera.length} componente(s) ya no se pueden publicar (${fuera.slice(0, 8).map((c) => c.codigo).join(', ')}${fuera.length > 8 ? '…' : ''}).`,
@@ -1046,6 +1071,53 @@ r.post('/publicaciones/masivo', OP, ah(async (req, res) => {
     `${pubs.length} componente(s) · plazo ${plazo} días · desde ${fecha}${conMinima ? ' · oferta mínima = valor referencial' : ''}`
     + ` · ${comps.slice(0, 20).map((c) => c.codigo).join(', ')}${comps.length > 20 ? '…' : ''}`);
   res.json({ publicados: pubs.length });
+}));
+
+// Corregir una publicación: la fecha quedó mal digitada (observación de MEL,
+// dic-2026) y no había cómo arreglarla; la salida era ampliar el plazo en
+// cientos de días. Se corrige la fecha y, si hace falta, el plazo total, que
+// vuelve a contarse desde la fecha corregida. Una fecha que deja el plazo ya
+// cumplido se rechaza: el siguiente barrido la convertiría a chatarra.
+r.patch('/publicaciones/:id', OP, ah(async (req, res) => {
+  if (!tiene.obsoletos) return sinTabla(res);
+  const p = await q(supa.from('publicaciones').select('*').eq('id', Number(req.params.id) || 0).maybeSingle());
+  if (!p) return res.status(404).json({ error: 'Publicación no encontrada' });
+  if (!['activa', 'adjudicada'].includes(p.estado)) {
+    return res.status(409).json({ error: 'Solo se corrige una publicación activa o adjudicada' });
+  }
+  const b = req.body || {};
+  const cambios = {};
+  const detalle = [];
+
+  const fecha = b.publicado_el === undefined ? p.publicado_el : String(b.publicado_el || '').trim();
+  if (!fechaValida(fecha)) return res.status(400).json({ error: 'Indique una fecha de publicación válida' });
+  if (fecha > hoy()) return res.status(400).json({ error: 'La fecha de publicación no puede ser futura' });
+  if (p.cerrada_el && fecha > p.cerrada_el.slice(0, 10)) {
+    return res.status(400).json({ error: `La publicación se adjudicó el ${p.cerrada_el.slice(0, 10)}: la fecha de publicación no puede ser posterior` });
+  }
+  if (fecha !== p.publicado_el) { cambios.publicado_el = fecha; detalle.push(`fecha ${p.publicado_el} → ${fecha}`); }
+
+  // El plazo solo se toca en una publicación activa: en una adjudicada ya no corre.
+  let plazo = plazoTotal(p);
+  if (b.plazo_dias !== undefined && b.plazo_dias !== null && b.plazo_dias !== '' && p.estado === 'activa') {
+    const n = Math.round(Number(b.plazo_dias));
+    if (!(n >= 1 && n <= 730)) return res.status(400).json({ error: 'El plazo debe estar entre 1 y 730 días' });
+    if (n !== plazo) {
+      cambios.plazo_dias = n;
+      if (tiene.plazo_ampliable) cambios.plazo_ampliado_dias = 0;
+      detalle.push(`plazo ${plazo} → ${n} días`);
+      plazo = n;
+    }
+  }
+  if (!detalle.length) return res.status(400).json({ error: 'No hay cambios que guardar' });
+  if (p.estado === 'activa' && diasDesde(fecha) >= plazo) {
+    return res.status(400).json({ error: `Con fecha ${fecha} y plazo de ${plazo} días la publicación quedaría con el plazo cumplido y pasaría a chatarra. Elija otra fecha o un plazo mayor.` });
+  }
+
+  const row = await q(supa.from('publicaciones').update(cambios).eq('id', p.id).select('*').single());
+  const comp = await q(supa.from('componentes').select('id,codigo,nombre,especificaciones').eq('id', p.componente_id).maybeSingle());
+  await audit(req.user.name, req.user.role, 'Corrigió la publicación', `${comp?.codigo ?? p.id} · ${detalle.join(' · ')}`);
+  res.json(await vistaPublicacion(row, comp, undefined));
 }));
 
 // Regla de 15 días: sin adjudicar al cumplirse el plazo, el componente se
@@ -1091,11 +1163,11 @@ r.post('/publicaciones/:id/cancelar', OP, ah(async (req, res) => {
   const p = await q(supa.from('publicaciones').select('*').eq('id', req.params.id).single());
   if (p.estado !== 'activa') return res.status(409).json({ error: 'Solo se cancela una publicación activa' });
   await q(supa.from('publicaciones').update({ estado: 'cancelada', cerrada_el: new Date().toISOString() }).eq('id', p.id).select('id').single());
-  // Vuelve al estado que tenía: lo confirmado en terreno a «planificado»; lo
-  // que se publicó sin contar sigue «por identificar».
+  // Vuelve al estado que tenía: lo confirmado en terreno a «planificado», lo
+  // que se publicó sin contar sigue «por identificar» y lo que se buscó sin
+  // encontrar vuelve a «no encontrado».
   const c = await q(supa.from('componentes').select('*').eq('id', p.componente_id).single());
-  const contado = !tiene.memos || c.cant_encontrada != null || c.encontrado_el != null || c.nota_terreno != null;
-  await q(supa.from('componentes').update({ estado: contado ? 'planificado' : 'por_identificar' }).eq('id', p.componente_id).select('id').single());
+  await q(supa.from('componentes').update({ estado: estadoSinPublicar(c) }).eq('id', p.componente_id).select('id').single());
   await audit(req.user.name, req.user.role, 'Canceló publicación', String(p.id));
   res.json({ ok: true });
 }));
@@ -1104,7 +1176,11 @@ r.post('/publicaciones/:id/cancelar', OP, ah(async (req, res) => {
 
 r.get('/publicaciones/:id/ofertas', OP, ah(async (req, res) => {
   if (!tiene.obsoletos) return res.json({ ofertas: [] });
-  const ofertas = await q(supa.from('ofertas').select('*').eq('publicacion_id', req.params.id).order('monto', { ascending: false }));
+  const todas = await q(supa.from('ofertas').select('*').eq('publicacion_id', req.params.id).order('monto', { ascending: false }));
+  // Tras anular una adjudicación la publicación vuelve a estar activa: la
+  // oferta que se descartó en ese acto no vuelve al cuadro comparativo.
+  const pubO = await q(supa.from('publicaciones').select('estado').eq('id', Number(req.params.id) || 0).maybeSingle());
+  const ofertas = pubO?.estado === 'activa' ? todas.filter((o) => o.estado !== 'descartada') : todas;
   const ids = [...new Set(ofertas.map((o) => o.comprador_id))];
   const compradores = ids.length
     ? new Map((await q(supa.from('compradores').select('*').in('id', ids))).map((c) => [c.id, c]))
@@ -1304,7 +1380,9 @@ r.post('/publicaciones/:id/adjudicar', OP, ah(async (req, res) => {
   if (!tiene.obsoletos) return sinTabla(res);
   const p = await q(supa.from('publicaciones').select('*').eq('id', req.params.id).single());
   if (p.estado !== 'activa') return res.status(409).json({ error: 'La publicación no está activa' });
-  const ofertas = await q(supa.from('ofertas').select('*').eq('publicacion_id', p.id));
+  // Las descartadas de una publicación activa vienen de una adjudicación
+  // anulada: no compiten de nuevo.
+  const ofertas = (await q(supa.from('ofertas').select('*').eq('publicacion_id', p.id))).filter((o) => o.estado !== 'descartada');
   if (!ofertas.length) return res.status(400).json({ error: 'No hay ofertas que adjudicar' });
 
   const criterios = await q(supa.from('criterios').select('*').eq('activo', true).order('orden'));
@@ -1348,7 +1426,7 @@ r.post('/publicaciones/:id/adjudicar', OP, ah(async (req, res) => {
 
   await q(supa.from('publicaciones').update({ estado: 'adjudicada', cerrada_el: new Date().toISOString() }).eq('id', p.id).select('id').single());
   await q(supa.from('componentes').update({ estado: 'adjudicado' }).eq('id', p.componente_id).select('id').single());
-  await q(supa.from('ofertas').update({ estado: 'descartada' }).eq('publicacion_id', p.id).select('id'));
+  await q(supa.from('ofertas').update({ estado: 'descartada' }).in('id', ofertas.map((o) => o.id)).select('id'));
   await q(supa.from('ofertas').update({ estado: 'adjudicada' }).eq('id', ganadora.id).select('id').single());
   await audit(req.user.name, req.user.role, 'Adjudicó publicación y emitió certificado',
     `${cert} · ${comp.codigo} → ${compradores.get(ganadora.comprador_id)?.razon_social ?? ''} · ${montoTxt(ganadora.monto)}`);
@@ -1388,6 +1466,10 @@ async function vistaAdjudicacion(a, comp, comprador, moneda = 'USD') {
     pago_el: a.pago_el, pago_ref: a.pago_ref, guia_folio: a.guia_folio, entregado_el: a.entregado_el,
     entrega_docs: a.entrega_docs ?? 0,
     creado_el: a.creado_el, creado_por: a.creado_por,
+    publicacion_id: a.publicacion_id,
+    anulada_el: a.anulada_el ?? null, anulada_por: a.anulada_por ?? null, anulada_motivo: a.anulada_motivo ?? null,
+    // Se anula mientras el componente no se haya entregado.
+    puede_anular: tiene.adj_anulable && ['adjudicada', 'pagada'].includes(a.estado),
   };
 }
 
@@ -1428,6 +1510,7 @@ r.post('/adjudicaciones/:id/pago', OP, subirActa.array('pago', 3), ah(async (req
   if (!tiene.obsoletos) return sinTabla(res);
   const a = await q(supa.from('adjudicaciones').select('*').eq('id', Number(req.params.id) || 0).maybeSingle());
   if (!a) return res.status(404).json({ error: 'Adjudicación no encontrada' });
+  if (a.estado === 'anulada') return res.status(409).json({ error: 'La adjudicación está anulada' });
   if (a.estado !== 'adjudicada') return res.status(409).json({ error: 'El pago ya fue registrado o el retiro ya se entregó' });
   const respaldos = await subirDocPago(a.id, req.files ?? [], req.user);
   if (req.files?.length && !respaldos) {
@@ -1442,11 +1525,73 @@ r.post('/adjudicaciones/:id/pago', OP, subirActa.array('pago', 3), ah(async (req
   res.json({ ...row, respaldos });
 }));
 
+// Anular una adjudicación (observación de MEL, dic-2026): el comprador nunca
+// pagó, se adjudicó al oferente equivocado o hay que rehacerla. No se edita ni
+// se borra: el certificado queda anulado, con quién, cuándo y por qué, y la
+// publicación vuelve a estar activa para adjudicar de nuevo (a otra oferta ya
+// recibida o a una que se ingrese) con un certificado nuevo. Las ofertas que
+// compitieron vuelven a «recibida»; la que había ganado queda descartada salvo
+// que se pida conservarla. Como la publicación suele tener el plazo cumplido,
+// se le dejan días por delante para que el barrido no la mande a chatarra.
+const DIAS_REAPERTURA = 15;
+r.post('/adjudicaciones/:id/anular', OP, ah(async (req, res) => {
+  if (!tiene.obsoletos) return sinTabla(res);
+  if (!tiene.adj_anulable) {
+    return res.status(503).json({ error: 'Esta función requiere aplicar db/0022_anular_adjudicacion_doc_general.sql en la base de datos' });
+  }
+  const a = await q(supa.from('adjudicaciones').select('*').eq('id', Number(req.params.id) || 0).maybeSingle());
+  if (!a) return res.status(404).json({ error: 'Adjudicación no encontrada' });
+  if (a.estado === 'anulada') return res.status(409).json({ error: 'La adjudicación ya está anulada' });
+  if (a.estado === 'entregada') return res.status(409).json({ error: 'El componente ya se entregó al comprador: la adjudicación no se puede anular' });
+  const motivo = String(req.body?.motivo || '').trim();
+  if (!motivo) return res.status(400).json({ error: 'Indique el motivo de la anulación' });
+  let dias = Math.round(Number(req.body?.dias));
+  if (!(dias >= 1)) dias = DIAS_REAPERTURA;
+  if (dias > 180) return res.status(400).json({ error: 'La publicación se reabre por 180 días como máximo' });
+  const conservar = req.body?.conservar_oferta === true;
+
+  const p = await q(supa.from('publicaciones').select('*').eq('id', a.publicacion_id).single());
+  const comp = await q(supa.from('componentes').select('id,codigo,nombre,estado').eq('id', p.componente_id).single());
+  if (p.estado !== 'adjudicada' || comp.estado !== 'adjudicado') {
+    return res.status(409).json({ error: 'La publicación de esta adjudicación ya no está adjudicada: revise el componente en el inventario' });
+  }
+  const comprador = await q(supa.from('compradores').select('razon_social').eq('id', a.comprador_id).maybeSingle());
+  const ahora = new Date().toISOString();
+
+  await q(supa.from('adjudicaciones').update({
+    estado: 'anulada', anulada_el: ahora, anulada_por: req.user.name, anulada_motivo: motivo,
+  }).eq('id', a.id).select('id').single());
+
+  // La publicación se reabre con al menos `dias` por delante.
+  const quedan = plazoTotal(p) - diasDesde(p.publicado_el);
+  const ampliar = tiene.plazo_ampliable && quedan < dias ? dias - quedan : 0;
+  await q(supa.from('publicaciones').update({
+    estado: 'activa', cerrada_el: null,
+    ...(ampliar ? { plazo_ampliado_dias: Number(p.plazo_ampliado_dias ?? 0) + ampliar, plazo_ampliado_el: ahora } : {}),
+  }).eq('id', p.id).select('id').single());
+  await q(supa.from('componentes').update({ estado: 'publicado' }).eq('id', comp.id).select('id').single());
+
+  // Vuelven a competir las ofertas que se evaluaron en esta adjudicación.
+  const evaluadas = (a.matriz?.ofertas ?? []).map((o) => Number(o.oferta_id)).filter((x) => x && x !== a.oferta_id);
+  if (evaluadas.length) {
+    await q(supa.from('ofertas').update({ estado: 'recibida' }).in('id', evaluadas).eq('publicacion_id', p.id).select('id'));
+  }
+  await q(supa.from('ofertas').update({ estado: conservar ? 'recibida' : 'descartada' }).eq('id', a.oferta_id).select('id').single());
+
+  const enMesa = evaluadas.length + (conservar ? 1 : 0);
+  await audit(req.user.name, req.user.role, 'Anuló adjudicación',
+    `${a.cert_folio} · ${comp.codigo} · ${comprador?.razon_social ?? ''} · ${motivo}`
+    + `${a.estado === 'pagada' ? ' · tenía pago registrado' : ''}`
+    + ` · publicación reabierta con ${Math.max(quedan, dias)} día(s)${enMesa ? ` y ${enMesa} oferta(s) en evaluación` : ''}`);
+  res.json({ ok: true, cert_folio: a.cert_folio, publicacion_id: p.id, ofertas: enMesa, dias_restantes: Math.max(quedan, dias) });
+}));
+
 // Paso 4: guía de despacho + certificado de entrega, retiro coordinado.
 r.post('/adjudicaciones/:id/entrega', OP,
   subirActa.fields(Object.keys(DOC_ENTREGA).map((name) => ({ name, maxCount: 3 }))), ah(async (req, res) => {
   if (!tiene.obsoletos) return sinTabla(res);
   const a = await q(supa.from('adjudicaciones').select('*').eq('id', req.params.id).single());
+  if (a.estado === 'anulada') return res.status(409).json({ error: 'La adjudicación está anulada' });
   if (a.estado === 'entregada') return res.status(409).json({ error: 'El retiro ya fue entregado' });
   if (a.estado !== 'pagada') return res.status(409).json({ error: 'Registre el pago antes de coordinar el retiro' });
 

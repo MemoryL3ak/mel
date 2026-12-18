@@ -434,6 +434,10 @@ table.densa th:first-child,table.densa td:first-child{padding-left:16px}
 @media print{
   body *{visibility:hidden}
   .doc-ep, .doc-ep *{visibility:visible}
+  /* El PDF sale con los mismos colores que el documento en pantalla: sin esto
+     el navegador, al imprimir, quita los fondos (los recuadros amarillos de los
+     datos, la franja del contrato y los totales en verde) y aclara los textos. */
+  .doc-ep, .doc-ep *{-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important}
   .doc-ep{position:absolute;left:0;top:0;width:100%;max-width:none;border-width:1px}
   .overlay{position:static;background:none;padding:0}
   .modal{box-shadow:none;max-height:none;border:0}

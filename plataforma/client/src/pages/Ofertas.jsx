@@ -8,7 +8,7 @@ const EYEBROW = 'Venta de obsoletos';
 const DD = { aprobada: ['ok', 'Aprobada'], pendiente: ['warn', 'En revisión'], rechazada: ['bad', 'Rechazada'] };
 // Un monto en la moneda en que se ofertó: las ofertas llegan en dólares o en pesos.
 const dinero = (monto, moneda) => (moneda === 'CLP' ? fmtCLP(monto) : fmtUSD(monto));
-const EST_ADJ = { adjudicada: ['info', 'Adjudicada'], pagada: ['warn', 'Pagada'], entregada: ['ok', 'Entregada'] };
+const EST_ADJ = { adjudicada: ['info', 'Adjudicada'], pagada: ['warn', 'Pagada'], entregada: ['ok', 'Entregada'], anulada: ['neutral', 'Anulada'] };
 
 // Documentos que se adjuntan al registrar la entrega: [campo, etiqueta, ayuda].
 // Los tres son obligatorios; el servidor también los exige.
@@ -35,6 +35,7 @@ export default function Ofertas() {
   const [entrega, setEntrega] = useState(null);
   const [docsEntrega, setDocsEntrega] = useState(null);
   const [cert, setCert] = useState(null);
+  const [anular, setAnular] = useState(null);       // adjudicación que se anula: { a, motivo, dias, conservar }
   const [activas, setActivas] = useState([]);       // publicaciones vigentes, tengan o no ofertas
   const [compradores, setCompradores] = useState([]);
   const [manual, setManual] = useState(null);       // oferta que se ingresa a mano
@@ -181,6 +182,29 @@ export default function Ofertas() {
       toast(pago.docs?.length ? 'Pago registrado con su respaldo' : 'Pago registrado'); setPago(null); load();
     } catch (e) { toast(e.message, true); }
   }
+  // Anular una adjudicación: el certificado queda anulado y la publicación
+  // vuelve a estar activa para adjudicar de nuevo, a otra oferta ya recibida
+  // o a una que se ingrese.
+  async function anularAdjudicacion() {
+    if (!anular.motivo.trim()) return toast('Indique el motivo de la anulación', true);
+    setGuardando(true);
+    try {
+      const r = await api(`/adjudicaciones/${anular.a.id}/anular`, { method: 'POST', body: {
+        motivo: anular.motivo.trim(), dias: Number(anular.dias) || undefined, conservar_oferta: anular.conservar } });
+      setAnular(null);
+      if (r.ofertas > 0) {
+        // Quedan ofertas sobre la mesa: se abre el cuadro comparativo para adjudicar de nuevo.
+        toast(`${r.cert_folio} anulado · la publicación volvió a quedar activa con ${r.ofertas} oferta(s)`);
+        setTab('adjudicar'); setPubId(String(r.publicacion_id)); setParams({ pub: String(r.publicacion_id) });
+        setRecarga((n) => n + 1);
+      } else {
+        toast(`${r.cert_folio} anulado · la publicación volvió a quedar activa: ingrese la oferta del nuevo comprador`);
+      }
+      load();
+    } catch (e) { toast(e.message, true); }
+    finally { setGuardando(false); }
+  }
+
   async function registrarEntrega() {
     const faltan = DOCS_ENTREGA.filter(([k]) => !entrega.docs?.[k]?.length).map(([, etiqueta]) => etiqueta.toLowerCase());
     if (faltan.length) return toast(`Para registrar la entrega adjunte: ${faltan.join(', ')}`, true);
@@ -290,19 +314,24 @@ export default function Ofertas() {
             {adjudicaciones.map((a) => {
               const [tono, txt] = EST_ADJ[a.estado] ?? ['neutral', a.estado];
               return (
-                <tr key={a.id}>
+                <tr key={a.id} className={a.estado === 'anulada' ? 'anulada' : undefined}>
                   <td className="mono"><button className="btn sm" onClick={() => setCert(a)}>{a.cert_folio}</button></td>
                   <td><b>{a.componente}</b><br /><small className="mono" style={{ color: 'var(--muted)' }}>{a.codigo}</small></td>
                   <td>{a.comprador}</td>
                   <td className="num">{dinero(a.monto, a.moneda)}</td>
                   <td className="num">{dinero(a.comision_monto, a.moneda)}<br /><small style={{ color: 'var(--muted)' }}>{a.comision_pct}%</small></td>
-                  <td><Chip tone={tono}>{txt}</Chip></td>
+                  <td><Chip tone={tono}>{txt}</Chip>
+                    {a.estado === 'anulada' && a.anulada_motivo && <><br /><small style={{ color: 'var(--muted)' }}>{a.anulada_motivo}</small></>}</td>
                   <td className="num" style={{ whiteSpace: 'nowrap' }}>
                     {a.estado === 'adjudicada' && <button className="btn sm primary" onClick={() => setPago({ id: a.id, cert_folio: a.cert_folio, ref: '', docs: [] })}>Registrar pago</button>}
                     {a.estado === 'pagada' && <button className="btn sm primary" onClick={() => setEntrega({ id: a.id, cert_folio: a.cert_folio, guia: '', docs: {} })}>Registrar entrega</button>}
                     {a.estado === 'entregada' && a.entrega_docs > 0 && (
                       <button className="btn sm" onClick={() => verActa(a)}
                         title="Guía de despacho, factura de venta, documento firmado de entrega y respaldo de transferencia">Entrega ({a.entrega_docs})</button>
+                    )}{' '}
+                    {a.puede_anular && (
+                      <button className="btn sm danger" onClick={() => setAnular({ a, motivo: '', dias: 15, conservar: false })}
+                        title="Anular esta adjudicación y volver a dejar la publicación activa, por ejemplo si el comprador no pagó">Anular</button>
                     )}{' '}
                     <BotonDocs hito="adjudicacion" refId={a.id} />
                   </td>
@@ -466,6 +495,40 @@ export default function Ofertas() {
         ))}
       </Modal>
 
+      <Modal open={!!anular} title={anular && `Anular adjudicación · ${anular.a.cert_folio}`} onClose={() => setAnular(null)}
+        footer={<>
+          <button className="btn" onClick={() => setAnular(null)} disabled={guardando}>Cancelar</button>
+          <button className="btn danger" onClick={anularAdjudicacion} disabled={guardando || !anular?.motivo.trim()}>{guardando ? 'Anulando…' : 'Anular adjudicación'}</button>
+        </>}>
+        {anular && (<>
+          <p style={{ marginTop: 0 }}>
+            <b>{anular.a.componente}</b> (<span className="mono">{anular.a.codigo}</span>) adjudicado a <b>{anular.a.comprador}</b> por <b>{dinero(anular.a.monto, anular.a.moneda)}</b>.
+          </p>
+          <p style={{ color: 'var(--ink-2)', fontSize: 13.5 }}>
+            El certificado queda <b>anulado</b> (no se borra) y la publicación vuelve a quedar <b>activa</b>, para adjudicarla de nuevo:
+            a otra oferta ya recibida o a una nueva que ingrese con «Ingresar oferta recibida». La nueva adjudicación emite otro certificado.
+          </p>
+          {anular.a.estado === 'pagada' && (
+            <div className="alerta bad" style={{ marginBottom: 12 }}><b>Tiene un pago registrado</b>
+              <span>Esta adjudicación figura como pagada{anular.a.pago_ref ? ` (ref. ${anular.a.pago_ref})` : ''}. Anúlela solo si ese pago no corresponde o ya se resolvió con el comprador.</span></div>
+          )}
+          <Field label="Motivo de la anulación" hint="Obligatorio. Queda en el certificado anulado y en la bitácora.">
+            <textarea rows="2" value={anular.motivo} onChange={(e) => setAnular({ ...anular, motivo: e.target.value })}
+              placeholder="El comprador no pagó dentro del plazo · Se adjudicó al oferente equivocado" autoFocus />
+          </Field>
+          <Field label="Días que la publicación queda abierta" hint="Para recibir o ingresar la nueva oferta y adjudicar. Si a la publicación le quedan más días, se respetan.">
+            <input type="number" min="1" max="180" value={anular.dias} onChange={(e) => setAnular({ ...anular, dias: e.target.value })} />
+          </Field>
+          <label className="check-linea">
+            <input type="checkbox" checked={anular.conservar} onChange={(e) => setAnular({ ...anular, conservar: e.target.checked })} />
+            <span>
+              <b>Mantener la oferta de {anular.a.comprador} en evaluación</b>
+              <small>Márquelo solo si se va a adjudicar de nuevo al mismo comprador. Sin marcar, su oferta queda descartada y no vuelve al cuadro comparativo.</small>
+            </span>
+          </label>
+        </>)}
+      </Modal>
+
       <Modal open={!!docsEntrega} title={docsEntrega && `Documentos de entrega · ${docsEntrega.cert_folio}`} onClose={() => setDocsEntrega(null)}>
         {docsEntrega && (
           <ul className="doc-files">
@@ -478,6 +541,10 @@ export default function Ofertas() {
 
       <Modal open={!!cert} title={cert && `Certificado ${cert.cert_folio}`} onClose={() => setCert(null)} ancho>
         {cert && (<>
+          {cert.estado === 'anulada' && (
+            <div className="alerta bad" style={{ marginBottom: 12 }}><b>Certificado anulado</b>
+              <span>{cert.anulada_por ? `Por ${cert.anulada_por}` : ''}{cert.anulada_el ? ` el ${cert.anulada_el.slice(0, 10)}` : ''}{cert.anulada_motivo ? `: ${cert.anulada_motivo}` : ''}</span></div>
+          )}
           <p style={{ marginTop: 0 }}>Componente <b>{cert.componente}</b> (<span className="mono">{cert.codigo}</span>) adjudicado a <b>{cert.comprador}</b> por <b>{dinero(cert.monto, cert.moneda)}</b>.</p>
           <p style={{ color: 'var(--ink-2)' }}>Comisión al vendor: {dinero(cert.comision_monto, cert.moneda)} ({cert.comision_pct}%). Emitido el {cert.creado_el?.slice(0, 10)} por {cert.creado_por}.</p>
           {cert.matriz?.criterios && (

@@ -11,7 +11,7 @@ const EYEBROW = 'Venta de obsoletos';
 // completo aparece al pasar el mouse.
 const ESTADO = {
   por_identificar: ['warn', 'Por identificar', 'Por identificar en terreno · se puede publicar igual'],
-  no_encontrado: ['bad', 'No encontrado', 'No encontrado en terreno · no se publica'],
+  no_encontrado: ['bad', 'No encontrado', 'No encontrado en terreno · se puede publicar igual'],
   planificado: ['neutral', 'Planificado', 'Confirmado en terreno, listo para publicar'],
   publicado: ['info', 'Publicado', 'Publicado en el portal'],
   adjudicado: ['ok', 'Adjudicado', 'Adjudicado'], entregado: ['ok', 'Entregado', 'Entregado al comprador'],
@@ -487,9 +487,9 @@ export default function Inventario() {
                   ]} />
                   ) : (
                   <Acciones columnas="94px 68px" filas={[
-                    [['por_identificar', 'planificado'].includes(c.estado) && (
+                    [['por_identificar', 'planificado', 'no_encontrado'].includes(c.estado) && (
                       <button className="btn sm primary" onClick={() => nav(`/publicaciones?comp=${c.id}`)}
-                        title="Publicar en el portal: la confirmación en terreno no es requisito">Publicar</button>
+                        title="Publicar en el portal: se publica se haya encontrado o no en terreno">Publicar</button>
                     )],
                     [['por_identificar', 'no_encontrado'].includes(c.estado) || (['publicado', 'adjudicado'].includes(c.estado) && c.cant_encontrada == null) ? (
                       <button className="btn sm" disabled={busy} onClick={() => confirmarTerreno(c)}

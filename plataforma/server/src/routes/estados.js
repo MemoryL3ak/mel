@@ -16,7 +16,7 @@ import { auth } from '../auth.js';
 import { contrato } from '../contrato.js';
 import { tiene } from '../esquema.js';
 import { registrarArchivos } from '../documental.js';
-import { repasarValorizacion } from './despachos.js';
+import { repasarValorizacion, precioKgClp } from './despachos.js';
 import { contarGuias, colsGuia } from '../guias.js';
 
 const r = Router();
@@ -107,7 +107,12 @@ async function detalleEP(ep) {
       categoria: d.catf?.nombre ?? d.cat?.nombre ?? '—',
       componente_codigo: d.comp?.codigo ?? null, componente_nombre: d.comp?.nombre ?? null,
       kg: Number(d.kg_contrato ?? d.kg_destino ?? 0),
-      precio_kg: d.precio_kg == null ? null : Number(d.precio_kg),
+      // Precio por kilo en pesos, con dos decimales: el de la guía (USD/TM por
+      // el dólar de su fecha) o el de las vigencias antiguas en pesos.
+      precio_kg: d.precio_kg != null ? Number(d.precio_kg) : precioKgClp(d.precio_usd_tm, d.dolar),
+      precio_usd_tm: d.precio_usd_tm == null ? null : Number(d.precio_usd_tm),
+      dolar: d.dolar == null ? null : Number(d.dolar),
+      valor_usd: d.valor_usd == null ? null : Math.round(Number(d.valor_usd) * 100) / 100,
       valor: Number(d.valor ?? 0),
     })),
   };
@@ -134,6 +139,10 @@ function pub(ep, cfg, acumuladoAnterior = 0) {
     iva_pct: ivaPct,
     iva,
     total_con_iva: total + iva,
+    // Lo que el comprador transfiere a MEL. La venta de chatarra se documenta
+    // con factura de compra: el comprador retiene el IVA y lo entera él, así
+    // que el pago es el neto (EDP N° 10: neto y transferencia $228.698.681).
+    a_pagar: total,
     acumulado_anterior: acumuladoAnterior,
     acumulado_presente: acumuladoAnterior + total,
     pago_monto: ep.pago_monto == null ? null : Number(ep.pago_monto),
@@ -399,7 +408,7 @@ r.get('/eps/:id/excel', auth('vendor', 'ito', 'coordinador'), ah(async (req, res
     ['Código interno', 12], ['N° guía MEL', 13], ['Fecha guía', 12], ['Fecha recepción', 14], ['Patio', 9],
     ['Categoría despachada', 30], ['Categoría recibida', 30], ['Alternativa', 12], ['SKU obsoleto', 13], ['Componente', 34],
     ['Kg MEL', 11, KG], ['Kg La Negra', 12, KG], ['Kg descontados', 14, KG], ['Dif. %', 8, '0.00'], ['Peso que rige', 13],
-    ['Kg valorizados', 14, KG], ['USD/TM', 10, USD], ['Dólar', 10, USD], ['Valor USD', 13, USD], ['Valor CLP', 15, CLP],
+    ['Kg valorizados', 14, KG], ['USD/TM', 10, USD], ['Dólar', 10, USD], ['$/kg', 10, USD], ['Valor USD', 13, USD], ['Valor CLP', 15, CLP],
     ['Descuentos de la guía', 36], ['N° ticket', 12], ['N° vale', 12], ['Transportista', 22], ['Patente', 10],
     ['Recepcionó', 20], ['Registró', 20], ['Observación', 40],
   ];
@@ -418,7 +427,9 @@ r.get('/eps/:id/excel', auth('vendor', 'ito', 'coordinador'), ah(async (req, res
       d.comp?.codigo ?? '', d.comp?.nombre ?? '',
       o, ln, kgD || null, ref == null || !o ? null : Math.round(((ref - o) / o) * 10000) / 100,
       d.regla_peso ? REGLA_TXT[d.regla_peso] ?? d.regla_peso : 'La Negra',
-      Number(d.kg_contrato ?? d.kg_destino ?? 0), n(d.precio_usd_tm), n(d.dolar), n(d.valor_usd), Number(d.valor ?? 0),
+      Number(d.kg_contrato ?? d.kg_destino ?? 0), n(d.precio_usd_tm), n(d.dolar),
+      d.precio_kg != null ? Number(d.precio_kg) : precioKgClp(d.precio_usd_tm, d.dolar),
+      d.valor_usd == null ? null : Math.round(Number(d.valor_usd) * 100) / 100, Number(d.valor ?? 0),
       dd.map((x) => `${Number(x.valor)} ${TIPO_DESC_TXT[x.tipo] ?? x.tipo} · ${x.glosa}`).join(' | '),
       d.ticket_numero ?? '', d.vale_numero ?? '', d.transportista ?? '', d.patente_tracto ?? '',
       d.recepcionado_por ?? '', d.creado_por ?? '', d.obs_recepcion ?? d.observacion ?? '',
@@ -429,7 +440,7 @@ r.get('/eps/:id/excel', auth('vendor', 'ito', 'coordinador'), ah(async (req, res
   const kgVal = desp.reduce((a, d) => a + Number(d.kg_contrato ?? d.kg_destino ?? 0), 0);
   const nGuias = contarGuias(desp);
   const tot = det.addRow(['Total', nGuias === desp.length ? `${nGuias} guías` : `${nGuias} guías · ${desp.length} filas`, '', '', '', '', '', '', '', '',
-    suma('kg_origen'), suma('kg_destino'), kgDescTotal || null, null, '', kgVal, null, null, suma('valor_usd'), suma('valor')]);
+    suma('kg_origen'), suma('kg_destino'), kgDescTotal || null, null, '', kgVal, null, null, null, Math.round(suma('valor_usd') * 100) / 100, suma('valor')]);
   tot.font = { bold: true };
   det.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: COLS.length } };
 
@@ -469,6 +480,14 @@ r.get('/eps/:id/excel', auth('vendor', 'ito', 'coordinador'), ah(async (req, res
   linea(['Bruto', '', '', Number(ep.bruto)]).getCell(4).numFmt = CLP;
   for (const x of epDescs.filter((y) => Number(y.monto) > 0)) linea([`Descuento: ${x.glosa}`, '', '', -Number(x.monto)]).getCell(4).numFmt = CLP;
   linea(['Neto a facturar', '', '', Number(ep.total)], true).getCell(4).numFmt = CLP;
+  {
+    // El IVA lo retiene el comprador (factura de compra): se informa, pero lo
+    // que se transfiere a MEL es el neto.
+    const v = pub(ep, await contrato());
+    linea([`IVA ${v.iva_pct}% (lo retiene el comprador)`, '', '', v.iva]).getCell(4).numFmt = CLP;
+    linea(['Total neto más IVA', '', '', v.total_con_iva]).getCell(4).numFmt = CLP;
+    linea(['A pagar por transferencia (neto)', '', '', v.a_pagar], true).getCell(4).numFmt = CLP;
+  }
   if (Math.round(suma('valor')) !== Math.round(Number(ep.bruto))) {
     linea([]);
     linea([`Atención: la suma de las guías ($${Math.round(suma('valor'))}) no coincide con el bruto guardado del EP.`], true);

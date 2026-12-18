@@ -162,7 +162,10 @@ export default function Documentos() {
     : cat.hitos[fHito]?.nombre ?? fHito);
 
   /* ---------- carga de un documento nuevo ---------- */
+  // Un tipo «general» no respalda ningún movimiento: no hay registro que elegir.
+  const sinEntidad = (t) => !!cat.hitos[t?.hito]?.sin_entidad;
   async function entidadesDe(hito) {
+    if (cat.hitos[hito]?.sin_entidad) return [];
     if (ents[hito]) return ents[hito];
     const lista = await api(`/documentos/hitos/${hito}`);
     setEnts((x) => ({ ...x, [hito]: lista }));
@@ -186,7 +189,9 @@ export default function Documentos() {
   const enviarCarga = () => correr(async () => {
     const t = tipoPorCodigo.get(cargar.tipo);
     if (!t) return toast('Seleccione el tipo de documento', true);
-    if (!cargar.ref_id) return toast(`Seleccione el ${cat.hitos[t.hito].nombre.toLowerCase()} al que corresponde`, true);
+    if (sinEntidad(t)) {
+      if (!cargar.titulo.trim()) return toast('Indique un título para el documento', true);
+    } else if (!cargar.ref_id) return toast(`Seleccione el ${cat.hitos[t.hito].nombre.toLowerCase()} al que corresponde`, true);
     if (t.vence && !cargar.vence_el) return toast('Indique la fecha de vencimiento', true);
     if (!cargar.archivos.length) return toast('Adjunte al menos un archivo', true);
     const fd = new FormData();
@@ -347,7 +352,9 @@ export default function Documentos() {
                   <tr key={d.id} className={d.estado === 'anulado' ? 'anulada' : undefined}>
                     <td><b className="mono">{d.folio}</b><br /><span>{d.titulo}</span></td>
                     <td>{d.tipo_nombre}<br /><small style={{ color: 'var(--muted)' }}>{PROCESO[d.proceso]}</small></td>
-                    <td><small style={{ color: 'var(--muted)' }}>{d.hito_nombre}</small><br />{d.ref_label}</td>
+                    <td>{cat.hitos[d.hito]?.sin_entidad
+                      ? <small style={{ color: 'var(--muted)' }}>{d.hito_nombre}</small>
+                      : <><small style={{ color: 'var(--muted)' }}>{d.hito_nombre}</small><br />{d.ref_label}</>}</td>
                     <td className="num mono">v{d.version_actual}</td>
                     <td>
                       <Chip tone={tono}>{txt}</Chip>
@@ -462,11 +469,15 @@ export default function Documentos() {
             <Select value={cargar.tipo} onChange={(e) => elegirTipo(e.target.value)} placeholder="Seleccione el tipo">
               <option value="">Seleccione el tipo</option>
               {cargables.filter((t) => !cargar.hito || t.hito === cargar.hito).map((t) => (
-                <option key={t.codigo} value={t.codigo}>{PROCESO[t.proceso]} · {t.nombre}</option>
+                <option key={t.codigo} value={t.codigo}>{PROCESO[t.proceso]} · {t.nombre}{sinEntidad(t) ? ' (sin movimiento asociado)' : ''}</option>
               ))}
             </Select>
           </Field>
-          {tipoCarga && (
+          {tipoCarga && sinEntidad(tipoCarga) && (
+            <div className="alerta info" style={{ marginBottom: 12 }}><b>Sin movimiento asociado</b>
+              <span>Este documento queda en custodia sin vincularse a una guía, un estado de pago ni una adjudicación. Póngale un título que permita encontrarlo.</span></div>
+          )}
+          {tipoCarga && !sinEntidad(tipoCarga) && (
             <Field label={cat.hitos[tipoCarga.hito]?.nombre ?? 'Hito'} hint="El hito del proceso que este documento respalda.">
               {!listaEnts ? <div className="loading" style={{ padding: 8 }}>Cargando…</div>
                 : listaEnts.length === 0 ? <small style={{ color: 'var(--muted)' }}>No hay registros de este hito todavía.</small>
@@ -478,9 +489,9 @@ export default function Documentos() {
                   )}
             </Field>
           )}
-          <Field label="Título" hint="Opcional. Si lo deja en blanco se usa el tipo y el hito.">
+          <Field label="Título" hint={tipoCarga && sinEntidad(tipoCarga) ? 'Obligatorio: es lo que identifica al documento.' : 'Opcional. Si lo deja en blanco se usa el tipo y el hito.'}>
             <input value={cargar.titulo} onChange={(e) => setCargar({ ...cargar, titulo: e.target.value })}
-              placeholder={tipoCarga ? `${tipoCarga.nombre} · …` : 'Contrato de compraventa 2026'} />
+              placeholder={tipoCarga && sinEntidad(tipoCarga) ? 'Acta de reunión del 15 de diciembre' : tipoCarga ? `${tipoCarga.nombre} · …` : 'Contrato de compraventa 2026'} />
           </Field>
           {tipoCarga?.vence && (
             <Field label="Vence el" hint={tipoCarga.vigencia_meses ? `Se propone la vigencia típica de ${tipoCarga.vigencia_meses} mes(es); ajústela a la del documento.` : 'Fecha en que el documento deja de estar vigente.'}>
@@ -518,7 +529,8 @@ export default function Documentos() {
           <h4 style={{ margin: '0 0 12px', fontSize: 15 }}>{detalle.titulo}</h4>
           <div className="grid g2" style={{ gap: 0, columnGap: 14 }}>
             <Field label="Hito vinculado">
-              <div>{detalle.hito_nombre}: <b>{detalle.ref_label}</b>{detalle.ref_estado_nombre && <> · <Chip tone="neutral">{detalle.ref_estado_nombre}</Chip></>}</div>
+              <div>{cat.hitos[detalle.hito]?.sin_entidad ? detalle.hito_nombre
+                : <>{detalle.hito_nombre}: <b>{detalle.ref_label}</b>{detalle.ref_estado_nombre && <> · <Chip tone="neutral">{detalle.ref_estado_nombre}</Chip></>}</>}</div>
             </Field>
             <Field label="Vencimiento">
               <div>

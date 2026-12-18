@@ -145,7 +145,7 @@ export const HITOS = {
   },
   adjudicacion: {
     nombre: 'Adjudicación',
-    estados: { adjudicada: 'Adjudicada', pagada: 'Pagada', entregada: 'Entregada' },
+    estados: { adjudicada: 'Adjudicada', pagada: 'Pagada', entregada: 'Entregada', anulada: 'Anulada' },
     listar: (ids) => seguro(async () => {
       if (!tiene.obsoletos) return [];
       let b = supa.from('adjudicaciones').select('id, cert_folio, publicacion_id, estado').order('id', { ascending: false }).limit(lim);
@@ -161,7 +161,19 @@ export const HITOS = {
       }));
     }),
   },
+  // Documentos que no respaldan un movimiento en particular (actas,
+  // procedimientos, correos, informes). No hay entidad que elegir: todos
+  // cuelgan de un único registro fijo, con id 0.
+  general: {
+    nombre: 'Sin movimiento asociado',
+    estados: {},
+    sinEntidad: true,
+    listar: async () => [{ id: GENERAL_ID, label: 'Documento general', estado: null }],
+  },
 };
+
+// Id del registro fijo del hito «general».
+export const GENERAL_ID = 0;
 
 async function compsPorId(ids) {
   const unicos = [...new Set(ids.filter(Boolean))];
@@ -171,7 +183,7 @@ async function compsPorId(ids) {
 
 // Catálogo para el cliente: nombre y estados de cada hito.
 export const catalogoHitos = () =>
-  Object.fromEntries(Object.entries(HITOS).map(([k, h]) => [k, { nombre: h.nombre, estados: h.estados }]));
+  Object.fromEntries(Object.entries(HITOS).map(([k, h]) => [k, { nombre: h.nombre, estados: h.estados, sin_entidad: !!h.sinEntidad }]));
 
 export const tiposDe = async () => q(supa.from('doc_tipos').select('*').order('orden'));
 

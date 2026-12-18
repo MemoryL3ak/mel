@@ -61,6 +61,9 @@ export const tiene = {
   // db/0021_cierre_historial.sql
   ep_ajuste_kg: false,        // ep_descuentos.kg (ajuste de cierre en kilos)
   historial: false,           // tabla historial_guias
+  // db/0022_anular_adjudicacion_doc_general.sql
+  adj_anulable: false,        // adjudicaciones.anulada_el/anulada_por/anulada_motivo + estado «anulada»
+  doc_general: false,         // doc_tipos con hito «general» (documentos sin movimiento asociado)
 };
 
 // Qué migración aporta cada función, para que el aviso diga cuál falta correr.
@@ -86,6 +89,7 @@ const ORIGEN = {
   planilla: '0017_planilla_materiales.sql', oferta_manual: '0020_venta_manual.sql',
   regla_peso: '0019_regla_peso.sql', fecha_recepcion: '0019_regla_peso.sql',
   ep_ajuste_kg: '0021_cierre_historial.sql', historial: '0021_cierre_historial.sql',
+  adj_anulable: '0022_anular_adjudicacion_doc_general.sql', doc_general: '0022_anular_adjudicacion_doc_general.sql',
 };
 
 const existe = async (tabla, columnas) => {
@@ -172,6 +176,14 @@ async function revisar() {
   t.documentos = (await existe('doc_tipos', 'codigo,hito,roles_carga,roles_ver,exigible_en'))
     && (await existe('documentos', 'id,folio,tipo,ref_id,vence_el,aviso_por_vencer_el'))
     && (await existe('documento_versiones', 'id,documento_id,version,archivos'));
+
+  t.adj_anulable = t.obsoletos && (await existe('adjudicaciones', 'anulada_el,anulada_por,anulada_motivo'));
+  // El hito «general» se detecta por sus tipos: la migración los siembra junto
+  // con la restricción que los permite.
+  try {
+    const { data } = t.documentos ? await supa.from('doc_tipos').select('codigo').eq('hito', 'general').limit(1) : { data: [] };
+    t.doc_general = !!data?.length;
+  } catch { t.doc_general = false; }
 
   return t;
 }
