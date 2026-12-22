@@ -17,7 +17,6 @@ import Inventario from './pages/Inventario.jsx';
 import Publicaciones from './pages/Publicaciones.jsx';
 import Ofertas from './pages/Ofertas.jsx';
 import Compradores from './pages/Compradores.jsx';
-import Portal from './pages/Portal.jsx';
 import Documentos from './pages/Documentos.jsx';
 import Restablecer from './pages/Restablecer.jsx';
 import Indicadores from './pages/Indicadores.jsx';
@@ -193,6 +192,12 @@ function Home() {
   return <Navigate to={primera ? RUTA[primera] : '/login'} replace />;
 }
 
+// El portal público es otra aplicación (ver main.jsx): se llega recargando.
+function AlPortal() {
+  useEffect(() => { window.location.reload(); }, []);
+  return null;
+}
+
 export default function App() {
   return (
     <ToastProvider>
@@ -216,7 +221,7 @@ export default function App() {
             <Route path="/compradores" element={<Guard screen="compradores"><Compradores /></Guard>} />
             <Route path="/documentos" element={<Guard screen="documentos"><Documentos /></Guard>} />
             <Route path="/indicadores" element={<Guard screen="indicadores"><Indicadores /></Guard>} />
-            <Route path="/portal" element={<Portal />} />
+            <Route path="/portal/*" element={<AlPortal />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </BrowserRouter>

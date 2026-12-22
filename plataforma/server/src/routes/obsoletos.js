@@ -26,7 +26,7 @@ const VE = auth('coordinador', 'admin_venta', 'limpieza');
 // El memo de baja lo recibe y carga MEL: el vendor lo lee, no lo emite.
 const MEL = auth('coordinador');
 const num = (v) => (v == null ? null : Number(v));
-const usd = (n) => 'US$ ' + Number(n).toLocaleString('en-US');
+const usd = (n) => 'US$ ' + Number(n).toLocaleString('es-CL');
 const sinTabla = (res) => res.status(503).json({ error: 'Esta función requiere aplicar db/0007_obsoletos.sql en la base de datos' });
 const sinMemos = (res) => res.status(503).json({ error: 'Esta función requiere aplicar db/0008_memos.sql en la base de datos' });
 

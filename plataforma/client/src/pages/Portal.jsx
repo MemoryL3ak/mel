@@ -1,471 +1,170 @@
-import { useEffect, useState } from 'react';
-import { api, fmtUSD } from '../api.js';
-import { useAuth } from '../auth.jsx';
-import { Select, Chip, Field, Logo, Modal, useToast } from '../ui.jsx';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { BrowserRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router-dom';
+import { AuthProvider } from '../auth.jsx';
+import { Logo, ToastProvider } from '../ui.jsx';
+import { FAMILIAS } from '../portal/catalogo.js';
+import { PortalProvider, usePortal } from '../portal/contexto.jsx';
+import { Icono, irAlCatalogo } from '../portal/piezas.jsx';
+import Catalogo from '../portal/Catalogo.jsx';
+import Ficha from '../portal/Ficha.jsx';
+import Oferta from '../portal/Oferta.jsx';
+import MisOfertas from '../portal/MisOfertas.jsx';
+import ComoComprar from '../portal/ComoComprar.jsx';
+import VentanaCuenta from '../portal/Cuenta.jsx';
+import '../portal/portal.css';
 
-// Portal público de venta de obsoletos. Consulta sin credenciales; para ofertar
-// hay que registrarse (crea cuenta), pasar due diligence e iniciar sesión.
-// Página autónoma con identidad propia: el comprador es externo y nunca ve el
-// panel interno, así que aquí no se reusa el layout de la aplicación.
-const DD = { aprobada: ['ok', 'Habilitado para ofertar'], pendiente: ['warn', 'Due diligence en revisión'], rechazada: ['bad', 'Registro no aprobado'] };
-const EST_OF = { recibida: ['info', 'Recibida'], adjudicada: ['ok', 'Adjudicada'], descartada: ['neutral', 'No adjudicada'] };
-
-// El cierre manda sobre el precio: una publicación vencida deja de recibir ofertas.
-const ORDEN = {
-  cierre: (a, b) => a.dias_restantes - b.dias_restantes,
-  menor: (a, b) => (a.oferta_minima ?? Infinity) - (b.oferta_minima ?? Infinity),
-  mayor: (a, b) => (b.oferta_minima ?? -Infinity) - (a.oferta_minima ?? -Infinity),
-  nombre: (a, b) => String(a.componente).localeCompare(String(b.componente), 'es'),
-};
-
-const diasTxt = (n) => (n <= 0 ? 'Último día' : n === 1 ? 'Vence mañana' : `${n} días`);
-const diasTono = (n) => (n <= 1 ? 'bad' : n <= 5 ? 'warn' : '');
-
-const SinFoto = ({ size = 46 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="#EDEAE6" strokeWidth="1.2" opacity=".8">
-    <circle cx="12" cy="12" r="7" /><circle cx="12" cy="12" r="2.6" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
-  </svg>
-);
-const IcoLupa = () => (
-  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" strokeWidth="2.1" strokeLinecap="round">
-    <circle cx="11" cy="11" r="7" /><path d="m20 20-3.2-3.2" />
-  </svg>
-);
-const IcoPin = () => (
-  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-    <path d="M12 21s7-5.6 7-11a7 7 0 1 0-14 0c0 5.4 7 11 7 11Z" /><circle cx="12" cy="10" r="2.5" />
-  </svg>
-);
-const IcoDoc = () => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--copper)" strokeWidth="1.7">
-    <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z" /><path d="M14 3v5h5" />
-  </svg>
-);
-
+// Portal público de venta de activos. Se consulta sin credenciales; para ofertar
+// hay que registrarse, pasar due diligence e iniciar sesión. El comprador es
+// externo y nunca ve el panel interno, así que el portal tiene su propia
+// identidad y no reusa el layout de la aplicación. Tampoco su código: es una
+// aplicación aparte (ver main.jsx), para que quien entra desde el teléfono a
+// mirar un repuesto no descargue el panel completo.
 export default function Portal() {
-  const { user, login, logout } = useAuth();
-  const esComprador = user?.role === 'comprador';
-  const [pubs, setPubs] = useState(null);
-  const [cuenta, setCuenta] = useState(null);
-  const [misOfertas, setMisOfertas] = useState([]);
-  const [registro, setRegistro] = useState(false);
-  const [acceso, setAcceso] = useState(false);
-  const [oferta, setOferta] = useState(null);
-  const [detalle, setDetalle] = useState(null);
-  const [abriendo, setAbriendo] = useState(null);   // id en curso: evita doble clic
-  const [foto, setFoto] = useState(0);
-  const [busqueda, setBusqueda] = useState('');
-  const [sitioF, setSitioF] = useState('');
-  const [orden, setOrden] = useState('cierre');
-  const [rf, setRf] = useState({ razon_social: '', rut: '', email: '', telefono: '', password: '' });
-  const [lf, setLf] = useState({ email: '', password: '' });
-  const [recupera, setRecupera] = useState(null);   // { correo, enviado }
-  const [of, setOf] = useState({
-    monto: '', moneda: 'USD', plazo_retiro: '5 días hábiles', forma_pago: 'Transferencia 100%', comentarios: '',
-    solicitante_tipo: 'persona', solicitante_nombre: '', solicitante_rut: '',
-    solicitante_telefono: '', solicitante_email: '', empresa_rut: '', empresa_razon_social: '',
-  });
-  const toast = useToast();
-
-  const cargarPubs = () => api('/portal/publicaciones').then(setPubs).catch(() => setPubs([]));
-  useEffect(() => { cargarPubs(); }, []);
-  useEffect(() => {
-    if (!esComprador) { setCuenta(null); setMisOfertas([]); return; }
-    api('/portal/mi-cuenta').then(setCuenta).catch(() => {});
-    api('/portal/mis-ofertas').then(setMisOfertas).catch(() => {});
-  }, [esComprador]);
-
-  async function registrar() {
-    try {
-      const r = await api('/portal/registro', { method: 'POST', body: rf });
-      toast(r.mensaje || 'Registro recibido');
-      setRegistro(false); setRf({ razon_social: '', rut: '', email: '', telefono: '', password: '' });
-    } catch (e) { toast(e.message, true); }
-  }
-  async function ingresar() {
-    try {
-      const u = await login(lf.email.trim().toLowerCase(), lf.password);
-      if (u.role !== 'comprador') { logout(); return toast('Esa cuenta no es de comprador. Use el acceso interno de la plataforma.', true); }
-      toast(`Bienvenido, ${u.name}`);
-      setAcceso(false); setLf({ email: '', password: '' });
-    } catch (e) { toast(e.message, true); }
-  }
-  async function pedirEnlace() {
-    try {
-      const r = await api('/auth/recuperar', { method: 'POST', body: { correo: recupera.correo.trim(), ambito: 'portal' } });
-      setRecupera({ ...recupera, enviado: r.mensaje });
-    } catch (e) { toast(e.message, true); }
-  }
-  async function enviarOferta() {
-    // El monto va en dólares enteros (la columna no guarda centavos). Antes se
-    // limpiaba con /\D/g, que en pesos servía —el punto era separador de miles—
-    // pero en dólares borraba la coma decimal: "28500.50" se enviaba como
-    // 2.850.050, cien veces la oferta real.
-    const monto = Math.round(Number(of.monto));
-    if (!(monto > 0)) return toast('Ingrese el monto de su oferta', true);
-    try {
-      const r = await api('/portal/ofertas', { method: 'POST', body: {
-        publicacion_id: oferta.id, monto, moneda: of.moneda,
-        plazo_retiro: of.plazo_retiro, forma_pago: of.forma_pago, comentarios: of.comentarios,
-        solicitante_tipo: of.solicitante_tipo, solicitante_nombre: of.solicitante_nombre,
-        solicitante_rut: of.solicitante_rut, solicitante_telefono: of.solicitante_telefono,
-        solicitante_email: of.solicitante_email,
-        empresa_rut: of.empresa_rut, empresa_razon_social: of.empresa_razon_social } });
-      toast(r.mensaje || 'Oferta registrada');
-      setOferta(null); setOf({ ...of, monto: '', comentarios: '' });
-      api('/portal/mis-ofertas').then(setMisOfertas).catch(() => {});
-    } catch (e) { toast(e.message, true); }
-  }
-
-  // Ficha del componente: fotos y ficha técnica se piden recién al abrirla,
-  // porque sus URLs vienen firmadas y solo duran una hora.
-  async function abrirDetalle(p) {
-    if (abriendo) return;
-    setAbriendo(p.id);
-    try {
-      const d = await api(`/portal/publicaciones/${p.id}`);
-      setDetalle(d); setFoto(0);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (e) {
-      toast(e.message, true);
-      if (/cerr|no encontrada/i.test(e.message)) cargarPubs();   // la publicación ya venció
-    } finally { setAbriendo(null); }
-  }
-
-  // Salida del portal hacia el panel interno. Es un cambio de ámbito de sesión,
-  // así que se recarga en vez de navegar: la sesión del comprador queda intacta
-  // aquí y el panel lee la suya, si es que hay alguien conectado.
-  const irInterno = () => { window.location.href = '/'; };
-
-  const puedeOfertar = esComprador && cuenta?.dd_estado === 'aprobada';
-  const clickOferta = (p) => {
-    if (!esComprador) return setAcceso(true);
-    if (!puedeOfertar) return toast('Su due diligence aún no está aprobada.', true);
-    setOferta(p); setOf((s) => ({ ...s, monto: '' }));
-  };
-
-  const sitios = [...new Set((pubs ?? []).map((p) => p.sitio).filter(Boolean))].sort();
-  const texto = busqueda.trim().toLowerCase();
-  const lista = (pubs ?? [])
-    .filter((p) => !sitioF || p.sitio === sitioF)
-    .filter((p) => !texto || `${p.componente} ${p.codigo ?? ''} ${p.especificaciones ?? ''}`.toLowerCase().includes(texto))
-    .sort(ORDEN[orden] ?? ORDEN.cierre);
-
   return (
-    <div className="pt">
-      <nav className="pt-nav">
-        <div className="pt-in">
-          <div className="pt-brand">
-            <Logo size={30} />
-            <div><b>Venta de activos</b><small>Minera Escondida</small></div>
-          </div>
-          <div className="pt-nav-act">
-            <button className="pt-b plain" onClick={irInterno}
-              title="Ir al panel interno de GEA (su sesión del portal se mantiene)">
-              ← Plataforma interna
-            </button>
-            {esComprador ? (<>
-              <span className="pt-who">{user.name}</span>
-              <button className="pt-b ghost" onClick={logout}>Salir</button>
-            </>) : (<>
-              <button className="pt-b ghost" onClick={() => setAcceso(true)}>Ingresar</button>
-              <button className="pt-b cta" onClick={() => setRegistro(true)}>Registrarse</button>
-            </>)}
-          </div>
-        </div>
-      </nav>
+    <ToastProvider><AuthProvider><BrowserRouter>
+      <Routes><Route path="/portal/*" element={<Sitio />} /></Routes>
+    </BrowserRouter></AuthProvider></ToastProvider>
+  );
+}
 
-      {!detalle && (
-        <header className="pt-hero">
-          <div className="pt-in">
-            <div className="pt-eyebrow">Enajenación de activos · Antofagasta, Chile</div>
-            <h1>Componentes industriales en venta</h1>
-            <p>Equipos y componentes dados de baja por Minera Escondida Limitada, disponibles
-              para su compra mediante presentación de ofertas. Cada publicación recibe ofertas
-              por un plazo acotado y se adjudica con una matriz de evaluación.</p>
-            <div className="pt-stats">
-              <div className="pt-stat"><b>{pubs?.length ?? '—'}</b><small>Publicaciones vigentes</small></div>
-              <div className="pt-stat"><b>15</b><small>Días de plazo por aviso</small></div>
-              <div className="pt-stat"><b>USD</b><small>Moneda de transacción</small></div>
-            </div>
-          </div>
-        </header>
-      )}
+function Sitio() {
+  // Los colores del portal se aplican al documento: los avisos emergentes se
+  // dibujan fuera de esta página y tienen que verse igual.
+  useLayoutEffect(() => {
+    const raiz = document.documentElement;
+    raiz.dataset.sitio = 'portal';
+    const previa = window.history.scrollRestoration;
+    window.history.scrollRestoration = 'manual';   // la posición la maneja el catálogo
+    return () => { delete raiz.dataset.sitio; window.history.scrollRestoration = previa; };
+  }, []);
+  return (
+    <PortalProvider>
+      <div className="po">
+        <a className="po-saltar" href="#contenido">Saltar al contenido</a>
+        <Barra />
+        <AvisoCuenta />
+        <main id="contenido" tabIndex={-1}>
+          <Routes>
+            <Route index element={<Catalogo />} />
+            <Route path="aviso/:id" element={<Ficha />} />
+            <Route path="aviso/:id/oferta" element={<Oferta />} />
+            <Route path="mis-ofertas" element={<MisOfertas />} />
+            <Route path="como-comprar" element={<ComoComprar />} />
+            <Route path="*" element={<Navigate to="/portal" replace />} />
+          </Routes>
+        </main>
+        <Pie />
+        <VentanaCuenta />
+      </div>
+      <Arriba />
+    </PortalProvider>
+  );
+}
 
-      <main className="pt-body">
-        <div className="pt-in">
-          {esComprador && cuenta && (
-            <div className="card" style={{ marginBottom: 18, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <b>{cuenta.razon_social}</b>
-              <Chip tone={DD[cuenta.dd_estado]?.[0] ?? 'neutral'}>{DD[cuenta.dd_estado]?.[1] ?? cuenta.dd_estado}</Chip>
-              {cuenta.dd_estado !== 'aprobada' && <small style={{ color: 'var(--muted)' }}>Podrá ofertar cuando su due diligence quede aprobada.</small>}
-            </div>
-          )}
+// Cada página nueva parte desde arriba; con «atrás», el catálogo retoma su lugar.
+function Arriba() {
+  const { pathname, hash } = useLocation();
+  const tipo = useNavigationType();
+  useLayoutEffect(() => { if (tipo !== 'POP' || pathname.replace(/\/$/, '') !== '/portal') window.scrollTo(0, 0); }, [pathname]);
+  // «Preguntas frecuentes» apunta a una parte de la página.
+  useEffect(() => { if (hash) document.getElementById(hash.slice(1))?.scrollIntoView(); }, [pathname, hash]); // eslint-disable-line react-hooks/exhaustive-deps
+  return null;
+}
 
-          {/* ───────────────────────── ficha de detalle ───────────────────────── */}
-          {detalle ? (<>
-            <button className="pt-back" onClick={() => setDetalle(null)}>← Volver al catálogo</button>
-            <div className="pt-det">
-              <div>
-                <div className="pt-gal-main">
-                  {detalle.fotos?.length
-                    ? <img src={detalle.fotos[Math.min(foto, detalle.fotos.length - 1)]} alt={detalle.componente} />
-                    : <SinFoto size={64} />}
-                </div>
-                {detalle.fotos?.length > 1 && (
-                  <div className="pt-thumbs">
-                    {detalle.fotos.map((u, i) => (
-                      <button key={u} className={`pt-thumb${i === foto ? ' on' : ''}`} onClick={() => setFoto(i)}
-                        aria-label={`Foto ${i + 1} de ${detalle.fotos.length}`}>
-                        <img src={u} alt="" />
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="pt-info">
-                <h2>{detalle.componente}</h2>
-                <ul className="pt-facts">
-                  {detalle.codigo && <li><span>Código SKU</span><b className="mono">{detalle.codigo}</b></li>}
-                  {detalle.sitio && <li><span>Sitio</span><b>{detalle.sitio}</b></li>}
-                  {detalle.ubicacion && <li><span>Ubicación</span><b>{detalle.ubicacion}</b></li>}
-                  <li><span>Publicado el</span><b className="mono">{detalle.publicado_el}</b></li>
-                  <li><span>Cierre de ofertas</span><b style={diasTono(detalle.dias_restantes) ? { color: 'var(--bad-tx)' } : undefined}>
-                    {diasTxt(detalle.dias_restantes)}</b></li>
-                </ul>
-
-                {detalle.oferta_minima != null && (
-                  <div className="pt-price"><small>Oferta mínima</small><b>{fmtUSD(detalle.oferta_minima)}</b></div>
-                )}
-
-                {detalle.ficha && (
-                  <a className="pt-ficha" href={detalle.ficha.url} target="_blank" rel="noreferrer">
-                    <IcoDoc />
-                    <div><b>Ficha técnica</b><small>{detalle.ficha.tipo}</small></div>
-                    <span className="pt-dl">Descargar ↓</span>
-                  </a>
-                )}
-
-                {detalle.especificaciones && (
-                  <div className="pt-desc"><h4>Especificaciones</h4><p>{detalle.especificaciones}</p></div>
-                )}
-
-                <div className="pt-act">
-                  <button className="btn primary" onClick={() => clickOferta(detalle)}>
-                    {esComprador ? 'Presentar oferta' : 'Ingresar para ofertar'}
-                  </button>
-                  {!esComprador && <div className="pt-note">Para ofertar debe registrarse y aprobar la due diligence.</div>}
-                  {esComprador && !puedeOfertar && <div className="pt-note">Su due diligence aún está en revisión.</div>}
-                </div>
-              </div>
-            </div>
+function Barra() {
+  const { user, esComprador, logout, setVentana, guardados, avisos } = usePortal();
+  const n = (avisos ?? []).filter((x) => guardados.has(x.id)).length;
+  return (
+    <header className="po-barra-sup">
+      <div className="po-in">
+        <Link className="po-logo" to="/portal"><Logo size={34} /><span><b>Venta de activos</b><small>Minera Escondida</small></span></Link>
+        <Buscador />
+        <nav aria-label="Principal">
+          <NavLink className="ancho-solo" to="/portal/como-comprar">Cómo comprar</NavLink>
+          <Link className="po-nav-g" to="/portal?guardados=1" aria-label={`Guardados: ${n}`}><Icono nombre="guardar" size={19} /><span>Guardados</span>{n > 0 && <i>{n}</i>}</Link>
+          {esComprador ? (<>
+            <NavLink to="/portal/mis-ofertas">Mis ofertas</NavLink>
+            <span className="po-quien" title={user.name}>{user.name}</span>
+            <button type="button" className="po-nav-b" onClick={logout}>Salir</button>
           </>) : (<>
-            {/* ───────────────────────── catálogo ───────────────────────── */}
-            {pubs == null && <div className="loading">Cargando publicaciones…</div>}
-
-            {pubs?.length > 0 && (
-              <div className="pt-bar">
-                <div className="pt-search">
-                  <IcoLupa />
-                  <input value={busqueda} onChange={(e) => setBusqueda(e.target.value)}
-                    placeholder="Buscar por componente, SKU o especificación…" aria-label="Buscar publicaciones" />
-                </div>
-                {sitios.length > 1 && (
-                  <div className="pt-f">
-                    <Select value={sitioF} onChange={(e) => setSitioF(e.target.value)}>
-                      <option value="">Todos los sitios</option>
-                      {sitios.map((s) => <option key={s} value={s}>{s}</option>)}
-                    </Select>
-                  </div>
-                )}
-                <div className="pt-f">
-                  <Select value={orden} onChange={(e) => setOrden(e.target.value)}>
-                    <option value="cierre">Próximos a cerrar</option>
-                    <option value="menor">Menor precio</option>
-                    <option value="mayor">Mayor precio</option>
-                    <option value="nombre">Nombre (A-Z)</option>
-                  </Select>
-                </div>
-                <span className="pt-count">{lista.length} de {pubs.length}</span>
-              </div>
-            )}
-
-            {pubs && pubs.length === 0 && (
-              <div className="empty" style={{ marginTop: 30 }}><b>No hay publicaciones vigentes</b>Vuelva a consultar más adelante.</div>
-            )}
-            {pubs?.length > 0 && lista.length === 0 && (
-              <div className="empty" style={{ marginTop: 20 }}><b>Sin resultados</b>Ninguna publicación coincide con su búsqueda.</div>
-            )}
-
-            <div className="pt-grid">
-              {lista.map((p) => (
-                <div key={p.id} className="pt-card" role="button" tabIndex={0}
-                  aria-disabled={abriendo === p.id} onClick={() => abrirDetalle(p)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); abrirDetalle(p); } }}>
-                  <div className="pt-shot">
-                    {p.foto ? <img src={p.foto} alt={p.componente} /> : <SinFoto />}
-                    <span className={`pt-days ${diasTono(p.dias_restantes)}`}>{diasTxt(p.dias_restantes)}</span>
-                  </div>
-                  <div className="pt-cbody">
-                    {p.codigo && <span className="pt-sku">{p.codigo}</span>}
-                    <h3>{p.componente}</h3>
-                    <span className="pt-spec">{p.especificaciones || 'Sin especificaciones registradas.'}</span>
-                    {p.sitio && <span className="pt-place"><IcoPin /> {p.sitio}</span>}
-                    <div className="pt-cfoot">
-                      <div className="pt-min">
-                        {p.oferta_minima != null
-                          ? <><small>Oferta mínima</small><b>{fmtUSD(p.oferta_minima)}</b></>
-                          : <><small>Oferta mínima</small><b>A convenir</b></>}
-                      </div>
-                      <span className="pt-more">{abriendo === p.id ? 'Abriendo…' : 'Ver ficha →'}</span>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {esComprador && misOfertas.length > 0 && (
-              <div className="card" style={{ marginTop: 28 }}>
-                <div className="card-h"><h3>Mis ofertas</h3><small>{misOfertas.length}</small></div>
-                <div className="tbl-wrap"><table>
-                  <thead><tr><th>Componente</th><th className="num">Monto</th><th>Plazo de retiro</th><th>Estado</th></tr></thead>
-                  <tbody>
-                    {misOfertas.map((o) => (
-                      <tr key={o.id}>
-                        <td><b>{o.componente}</b><br /><small className="mono" style={{ color: 'var(--muted)' }}>{o.codigo}</small></td>
-                        <td className="num">{fmtUSD(o.monto)}</td>
-                        <td>{o.plazo_retiro || '—'}</td>
-                        <td><Chip tone={EST_OF[o.estado]?.[0] ?? 'neutral'}>{EST_OF[o.estado]?.[1] ?? o.estado}</Chip></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table></div>
-              </div>
-            )}
+            <button type="button" className="po-nav-b" onClick={() => setVentana({ tipo: 'acceso' })}>Ingresar</button>
+            <button type="button" className="po-btn chico principal" onClick={() => setVentana({ tipo: 'registro' })}>Crear cuenta</button>
           </>)}
-        </div>
-      </main>
+        </nav>
+      </div>
+    </header>
+  );
+}
 
-      <footer className="pt-foot">
-        <div className="pt-in">
-          <span>Minera Escondida Limitada · Enajenación de activos · Antofagasta, Chile</span>
-          <span>Las ofertas se evalúan con matriz de adjudicación. Los montos se expresan en dólares (USD).</span>
-        </div>
-      </footer>
+// Un solo buscador para todo el portal. En el catálogo filtra mientras se
+// escribe; desde otra página lleva al catálogo al confirmar.
+function Buscador() {
+  const [params, setParams] = useSearchParams();
+  const { pathname } = useLocation();
+  const navegar = useNavigate();
+  const enCatalogo = pathname.replace(/\/$/, '') === '/portal';
+  const q = enCatalogo ? params.get('q') ?? '' : '';
+  const [texto, setTexto] = useState(q);
+  useEffect(() => { setTexto(q); }, [q]);
+  const escribir = (v) => {
+    setTexto(v);
+    if (!enCatalogo) return;
+    setParams((prev) => { const s = new URLSearchParams(prev); if (v.trim()) s.set('q', v); else s.delete('q'); return s; }, { replace: true });
+  };
+  return (
+    <form className="po-buscar" role="search" onSubmit={(e) => {
+      e.preventDefault();
+      if (!enCatalogo) navegar(texto.trim() ? `/portal?q=${encodeURIComponent(texto.trim())}` : '/portal');
+      else irAlCatalogo();
+    }}>
+      <input type="search" value={texto} onChange={(e) => escribir(e.target.value)}
+        placeholder="Nombre, marca, N° de parte o código MEL" aria-label="Buscar avisos" />
+      <button type="submit" aria-label="Buscar"><Icono nombre="lupa" /></button>
+    </form>
+  );
+}
 
-      <Modal open={registro} title="Registro de comprador" onClose={() => setRegistro(false)}
-        footer={<><button className="btn" onClick={() => setRegistro(false)}>Cancelar</button><button className="btn primary" onClick={registrar}>Crear cuenta</button></>}>
-        <div className="grid g2" style={{ gap: 0, columnGap: 14 }}>
-          <Field label="Razón social"><input value={rf.razon_social} onChange={(e) => setRf({ ...rf, razon_social: e.target.value })} placeholder="Empresa SpA" /></Field>
-          <Field label="RUT"><input value={rf.rut} onChange={(e) => setRf({ ...rf, rut: e.target.value })} placeholder="76.XXX.XXX-X" /></Field>
-          <Field label="Correo (será su usuario)"><input value={rf.email} onChange={(e) => setRf({ ...rf, email: e.target.value })} placeholder="contacto@empresa.cl" /></Field>
-          <Field label="Teléfono"><input value={rf.telefono} onChange={(e) => setRf({ ...rf, telefono: e.target.value })} placeholder="+56 9 …" /></Field>
-        </div>
-        <Field label="Contraseña" hint="Mínimo 8 caracteres. La usará para ingresar a ofertar una vez aprobada la due diligence.">
-          <input type="password" value={rf.password} onChange={(e) => setRf({ ...rf, password: e.target.value })} placeholder="••••••••" />
-        </Field>
-        <small style={{ color: 'var(--muted)' }}>El registro pasa por verificación y due diligence antes de habilitar la presentación de ofertas.</small>
-      </Modal>
-
-      <Modal open={acceso} title="Ingresar a ofertar" onClose={() => setAcceso(false)}
-        footer={<><button className="btn" onClick={() => setAcceso(false)}>Cancelar</button><button className="btn primary" onClick={ingresar}>Ingresar</button></>}>
-        <Field label="Correo"><input value={lf.email} onChange={(e) => setLf({ ...lf, email: e.target.value })} placeholder="contacto@empresa.cl" /></Field>
-        <Field label="Contraseña"><input type="password" value={lf.password} onChange={(e) => setLf({ ...lf, password: e.target.value })} placeholder="••••••••" /></Field>
-        <small style={{ color: 'var(--muted)' }}>Su cuenta se habilita cuando aprobamos la due diligence. ¿No tiene cuenta? Regístrese primero.</small>
-        <button type="button" className="login-link" style={{ marginTop: 12 }}
-          onClick={() => { setAcceso(false); setRecupera({ correo: lf.email, enviado: null }); }}>¿Olvidó su contraseña?</button>
-      </Modal>
-
-      <Modal open={!!recupera} title="Recuperar contraseña" onClose={() => setRecupera(null)}
-        footer={recupera?.enviado
-          ? <button className="btn primary" onClick={() => setRecupera(null)}>Entendido</button>
-          : <><button className="btn" onClick={() => setRecupera(null)}>Cancelar</button>
-              <button className="btn primary" onClick={pedirEnlace} disabled={!recupera?.correo?.trim()}>Enviar enlace</button></>}>
-        {recupera?.enviado ? <p style={{ margin: 0 }}>{recupera.enviado}</p> : (<>
-          <p style={{ marginTop: 0, color: 'var(--ink-2)', fontSize: 13.5 }}>
-            Le enviaremos un enlace al correo con que se registró para definir una contraseña nueva.
-          </p>
-          <Field label="Correo">
-            <input type="email" value={recupera?.correo ?? ''} onChange={(e) => setRecupera({ ...recupera, correo: e.target.value })}
-              placeholder="contacto@empresa.cl" />
-          </Field>
-        </>)}
-      </Modal>
-
-      <Modal open={!!oferta} title={oferta && `Presentar oferta · ${oferta.componente}`} onClose={() => setOferta(null)}
-        footer={<><button className="btn" onClick={() => setOferta(null)}>Cancelar</button><button className="btn primary" onClick={enviarOferta}>Enviar oferta</button></>}>
-        <div className="pt-ref">
-          <div><small>Activo de interés</small><b>{oferta?.componente}</b></div>
-          <div style={{ textAlign: 'right' }}><small>Código</small><b className="mono">{oferta?.codigo ?? '—'}</b></div>
-        </div>
-
-        <Field label="Tipo de solicitante" hint="Quién presenta esta oferta: una persona natural o una empresa.">
-          <div className="pt-seg">
-            <button type="button" className={of.solicitante_tipo === 'persona' ? 'on' : ''}
-              onClick={() => setOf({ ...of, solicitante_tipo: 'persona' })}>Persona</button>
-            <button type="button" className={of.solicitante_tipo === 'empresa' ? 'on' : ''}
-              onClick={() => setOf({ ...of, solicitante_tipo: 'empresa' })}>Empresa</button>
-          </div>
-        </Field>
-        <div className="grid g2" style={{ gap: 0, columnGap: 14 }}>
-          <Field label="Nombre del solicitante">
-            <input value={of.solicitante_nombre} onChange={(e) => setOf({ ...of, solicitante_nombre: e.target.value })} placeholder="Juan Pérez" />
-          </Field>
-          <Field label="RUT del solicitante">
-            <input value={of.solicitante_rut} onChange={(e) => setOf({ ...of, solicitante_rut: e.target.value })} placeholder="12.345.678-9" />
-          </Field>
-          <Field label="Teléfono de contacto">
-            <input value={of.solicitante_telefono} onChange={(e) => setOf({ ...of, solicitante_telefono: e.target.value })} placeholder="+56 9 8765 4321" />
-          </Field>
-          <Field label="Correo electrónico">
-            <input value={of.solicitante_email} onChange={(e) => setOf({ ...of, solicitante_email: e.target.value })} placeholder="ejemplo@correo.com" />
-          </Field>
-        </div>
-        {of.solicitante_tipo === 'empresa' && (
-          <div className="grid g2" style={{ gap: 0, columnGap: 14 }}>
-            <Field label="RUT de la empresa">
-              <input value={of.empresa_rut} onChange={(e) => setOf({ ...of, empresa_rut: e.target.value })} placeholder="76.632.059-7" />
-            </Field>
-            <Field label="Razón social">
-              <input value={of.empresa_razon_social} onChange={(e) => setOf({ ...of, empresa_razon_social: e.target.value })} placeholder="Empresa SpA" />
-            </Field>
-          </div>
-        )}
-
-        <div className="grid g2" style={{ gap: 0, columnGap: 14 }}>
-          <Field label="Monto ofertado" hint="Sin decimales.">
-            <input type="number" min="0" step="1" value={of.monto}
-              onChange={(e) => setOf({ ...of, monto: e.target.value })} placeholder="31500" />
-          </Field>
-          <Field label="Moneda" hint="Las ofertas en pesos se convierten al dólar del día para compararlas.">
-            <Select value={of.moneda} onChange={(e) => setOf({ ...of, moneda: e.target.value })}>
-              <option value="USD">Dólares (USD)</option>
-              <option value="CLP">Pesos (CLP)</option>
-            </Select>
-          </Field>
-        </div>
-        <div className="grid g2" style={{ gap: 0, columnGap: 14 }}>
-          <Field label="Plazo de retiro comprometido">
-            <Select value={of.plazo_retiro} onChange={(e) => setOf({ ...of, plazo_retiro: e.target.value })}>
-              <option>5 días hábiles</option><option>10 días hábiles</option><option>15 días hábiles</option>
-            </Select>
-          </Field>
-          <Field label="Forma de pago">
-            <Select value={of.forma_pago} onChange={(e) => setOf({ ...of, forma_pago: e.target.value })}>
-              <option>Transferencia 100%</option><option>50% + 50% a 30 días</option><option>Otra (indicar en comentarios)</option>
-            </Select>
-          </Field>
-        </div>
-        <Field label="Comentarios"><textarea rows="2" value={of.comentarios} onChange={(e) => setOf({ ...of, comentarios: e.target.value })} placeholder="Condiciones, equipos de izaje, etc." /></Field>
-        {oferta?.oferta_minima != null && <small style={{ color: 'var(--muted)' }}>Oferta mínima de esta publicación: {fmtUSD(oferta.oferta_minima)}.</small>}
-        {detalle?.nota && (
-          <div className="pt-legal">
-            <b>Nota importante</b>
-            <p>{detalle.nota}</p>
-          </div>
-        )}
-      </Modal>
+// Mientras no pueda ofertar, el comprador ve en qué va su cuenta.
+function AvisoCuenta() {
+  const { cuenta } = usePortal();
+  if (!cuenta || cuenta.dd_estado === 'aprobada') return null;
+  const no = cuenta.dd_estado === 'rechazada';
+  return (
+    <div className={`po-cuenta${no ? ' no' : ''}`}>
+      <p className="po-in">{no
+        ? <><b>Su registro no fue aprobado.</b> Con esta cuenta puede ver los avisos, pero no ofertar.</>
+        : <><b>Su cuenta está en revisión.</b> Le avisaremos por correo cuando pueda presentar ofertas.</>}</p>
     </div>
+  );
+}
+
+function Pie() {
+  const { avisos } = usePortal();
+  const n = new Map();
+  for (const x of avisos ?? []) n.set(x.familia, (n.get(x.familia) ?? 0) + 1);
+  const tipos = [...n].sort((x, y) => y[1] - x[1]).slice(0, 5);
+  return (
+    <footer className="po-pie">
+      <div className="po-in">
+        <div className="po-pie-m"><Logo size={34} /><p><b>Venta de activos</b>Minera Escondida Limitada<br />Antofagasta, Chile</p></div>
+        {tipos.length > 0 && (
+          <nav aria-label="Avisos por tipo"><b>Avisos</b>
+            {tipos.map(([v]) => <Link key={v} to={`/portal?tipo=${v}`}>{FAMILIAS[v] ?? v}</Link>)}
+          </nav>
+        )}
+        <nav aria-label="Comprar"><b>Comprar</b>
+          <Link to="/portal">Todos los avisos</Link>
+          <Link to="/portal/como-comprar">Cómo comprar</Link>
+          <Link to="/portal/como-comprar#preguntas">Preguntas frecuentes</Link>
+        </nav>
+        <nav aria-label="Su cuenta"><b>Su cuenta</b>
+          <Link to="/portal/mis-ofertas">Mis ofertas</Link>
+          <Link to="/portal?guardados=1">Avisos guardados</Link>
+          {/* Cambio de ámbito de sesión: se recarga en vez de navegar, para que el
+              panel lea la suya. La del comprador queda intacta aquí. */}
+          <a href="/">Acceso interno</a>
+        </nav>
+      </div>
+    </footer>
   );
 }

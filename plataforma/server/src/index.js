@@ -66,7 +66,18 @@ const portalLimiter = rateLimit({
   limit: 60,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
+  // Mirar avisos no cuenta aquí: con un tope común, revisar 60 fichas dejaba al
+  // comprador —o a toda su oficina, que sale por una misma IP— fuera del portal.
+  skip: (req) => req.method === 'GET',
   message: { error: 'Demasiadas solicitudes. Espere unos minutos y vuelva a intentar.' },
+});
+const portalLecturaLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 600,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  skip: (req) => req.method !== 'GET',
+  message: { error: 'Demasiadas consultas seguidas. Espere unos minutos y vuelva a intentar.' },
 });
 
 // Recuperación de contraseña: pocas solicitudes por IP, para que el formulario
@@ -96,7 +107,7 @@ app.post('/api/auth/recuperar', recuperarLimiter, ah(solicitar));
 app.post('/api/auth/restablecer/validar', restablecerLimiter, ah(validar));
 app.post('/api/auth/restablecer', restablecerLimiter, ah(restablecer));
 
-app.use('/api/portal', portalLimiter);
+app.use('/api/portal', portalLimiter, portalLecturaLimiter);
 
 app.use('/api', maestros);
 app.use('/api', programa);

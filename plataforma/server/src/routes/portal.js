@@ -18,7 +18,7 @@ const num = (v) => (v == null ? null : Number(v));
 const diasDesde = (fecha) =>
   Math.floor((new Date(hoy() + 'T12:00:00') - new Date(fecha + 'T12:00:00')) / 86400000);
 const limpiarRut = (v) => String(v || '').replace(/[.\s]/g, '').toUpperCase().trim();
-const usd = (n) => 'US$ ' + Number(n).toLocaleString('en-US');
+const usd = (n) => 'US$ ' + Number(n).toLocaleString('es-CL');
 const clp = (n) => '$ ' + Number(n).toLocaleString('es-CL');
 const montoTxt = (monto, moneda) => (moneda === 'CLP' ? clp(monto) : usd(monto));
 
@@ -49,6 +49,14 @@ async function avisarEquipo(asunto, cuerpo) {
 
 // Plazo vigente: el original mas lo que se haya ampliado durante la publicacion.
 const plazoTotal = (p) => Number(p.plazo_dias) + Number(p.plazo_ampliado_dias ?? 0);
+
+// Último día en que la publicación recibe ofertas. Con 15 días de plazo, el
+// día de publicación es el primero: al decimoquinto todavía se puede ofertar y
+// al siguiente ya no.
+const cierraEl = (p) => {
+  const [a, m, d] = String(p.publicado_el).slice(0, 10).split('-').map(Number);
+  return new Date(Date.UTC(a, m - 1, d + plazoTotal(p) - 1)).toISOString().slice(0, 10);
+};
 
 // El nombre en el bucket es un timestamp (ficha-1790628116137.pdf), inútil para
 // el comprador: se le muestra el tipo de documento en su lugar.
@@ -97,6 +105,7 @@ r.get('/portal/publicaciones', ah(async (_req, res) => {
       id: p.id, componente: c?.nombre ?? '—', codigo: c?.codigo ?? null,
       especificaciones: c?.especificaciones ?? null, sitio: sitios.get(c?.sitio_id) ?? null,
       oferta_minima: num(p.oferta_minima), dias_restantes: plazoTotal(p) - diasDesde(p.publicado_el),
+      cierra_el: cierraEl(p),
       foto: c?.fotos > 0 ? await fotoPortada(c.id) : null,
     };
   })));
@@ -123,15 +132,18 @@ r.get('/portal/publicaciones/:id', ah(async (req, res) => {
     ? await q(supa.from('sitios').select('nombre').eq('id', c.sitio_id).maybeSingle())
     : null;
   const { fotos, ficha } = c?.fotos > 0 ? await adjuntosDe(c.id) : { fotos: [], ficha: null };
+  const cfg = await contrato();
 
   res.json({
     id: p.id, componente: c?.nombre ?? '—', codigo: c?.codigo ?? null,
     especificaciones: c?.especificaciones ?? null,
     sitio: sitio?.nombre ?? null, ubicacion: c?.ubicacion ?? null,
     oferta_minima: num(p.oferta_minima), publicado_el: p.publicado_el,
-    plazo_dias: plazoTotal(p), dias_restantes: plazoTotal(p) - dia,
+    plazo_dias: plazoTotal(p), dias_restantes: plazoTotal(p) - dia, cierra_el: cierraEl(p),
     fotos, ficha,
-    nota: notaOferta(Number((await contrato()).comision_vendor_pct ?? 0)),
+    nota: notaOferta(Number(cfg.comision_vendor_pct ?? 0)),
+    // Para el desglose de lo que se pagaría: los mismos porcentajes de la nota.
+    comision_pct: Number(cfg.comision_vendor_pct ?? 0), iva_pct: Number(cfg.iva_pct ?? 19),
   });
 }));
 
@@ -185,7 +197,7 @@ r.post('/portal/registro', ah(async (req, res) => {
 r.get('/portal/mi-cuenta', auth('comprador'), ah(async (req, res) => {
   const c = await q(supa.from('compradores').select('*').eq('user_id', req.user.sub).maybeSingle());
   if (!c) return res.status(404).json({ error: 'Cuenta de comprador no encontrada' });
-  res.json({ razon_social: c.razon_social, rut: c.rut, email: c.email, dd_estado: c.dd_estado });
+  res.json({ razon_social: c.razon_social, rut: c.rut, email: c.email, telefono: c.telefono, dd_estado: c.dd_estado });
 }));
 
 // Ofertas del comprador autenticado.
@@ -199,7 +211,7 @@ r.get('/portal/mis-ofertas', auth('comprador'), ah(async (req, res) => {
   res.json(ofertas.map((o) => {
     const comp = comps.get(pubs.get(o.publicacion_id)?.componente_id);
     return {
-      id: o.id, componente: comp?.nombre ?? '—', codigo: comp?.codigo ?? null,
+      id: o.id, publicacion_id: o.publicacion_id, creado_el: o.creado_el, componente: comp?.nombre ?? '—', codigo: comp?.codigo ?? null,
       monto: num(o.monto), moneda: o.moneda ?? 'USD', monto_usd: num(o.monto_usd),
       plazo_retiro: o.plazo_retiro, forma_pago: o.forma_pago, estado: o.estado,
     };
