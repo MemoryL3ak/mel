@@ -147,7 +147,7 @@ function pub(ep, cfg, acumuladoAnterior = 0) {
     total_con_iva: bruto + iva,   // el total de la factura
     // Lo que el comprador transfiere a MEL. La venta de chatarra se documenta
     // con factura de compra: el comprador retiene el IVA y lo entera él, así
-    // que el pago es el neto (EDP N° 10: neto y transferencia $228.698.681).
+    // que el pago es el neto menos los descuentos (EDP N° 10: $228.698.681).
     a_pagar: total,
     acumulado_anterior: acumuladoAnterior,
     acumulado_presente: acumuladoAnterior + total,
@@ -469,7 +469,7 @@ r.get('/eps/:id/excel', auth('vendor', 'ito', 'coordinador'), ah(async (req, res
   for (const [k, x] of [...porCat].sort((a, b) => b[1].valor - a[1].valor)) {
     const row = linea([k, contarGuias(x.filas), x.kg, x.valor]); row.getCell(3).numFmt = KG; row.getCell(4).numFmt = CLP;
   }
-  { const row = linea(['Bruto del período', nGuias, kgVal, Number(ep.bruto)], true); row.getCell(3).numFmt = KG; row.getCell(4).numFmt = CLP; }
+  { const row = linea(['Neto del período', nGuias, kgVal, Number(ep.bruto)], true); row.getCell(3).numFmt = KG; row.getCell(4).numFmt = CLP; }
   if (nGuias !== desp.length) linea([`Las ${desp.length} filas del detalle son ${nGuias} guías de MEL: los componentes obsoletos que viajaron en una misma guía se cuentan una vez.`]);
   linea([]);
   cabecera(res1, ['Cuadre de kilos', '', 'Kg', '']);
@@ -482,26 +482,22 @@ r.get('/eps/:id/excel', auth('vendor', 'ito', 'coordinador'), ah(async (req, res
     linea(['Kilos con que cierra el período', '', kgVal - kgAjuste], true).getCell(3).numFmt = KG;
   }
   linea([]);
-  cabecera(res1, ['Montos', '', '', 'CLP']);
-  linea(['Bruto', '', '', Number(ep.bruto)]).getCell(4).numFmt = CLP;
-  for (const x of epDescs.filter((y) => Number(y.monto) > 0)) linea([`Descuento: ${x.glosa}`, '', '', -Number(x.monto)]).getCell(4).numFmt = CLP;
-  linea(['Neto a facturar', '', '', Number(ep.total)], true).getCell(4).numFmt = CLP;
   {
-    // El IVA lo retiene el comprador (factura de compra): se informa, pero lo
-    // que se transfiere a MEL es el neto.
+    // Mismos nombres y mismo orden que la factura de compra: «Neto» es el valor
+    // de la chatarra del período (en la base, la columna `bruto`); el IVA lo
+    // retiene el comprador y los descuentos del EP se rebajan del pago.
     const v = pub(ep, await contrato());
-    linea([]);
-    cabecera(res1, ['Como en la factura de compra', '', '', 'CLP']);
-    linea(['Neto de la factura (bruto del EP)', '', '', v.bruto]).getCell(4).numFmt = CLP;
+    cabecera(res1, ['Montos (como en la factura de compra)', '', '', 'CLP']);
+    linea(['Neto', '', '', v.bruto]).getCell(4).numFmt = CLP;
     linea([`IVA ${v.iva_pct}%`, '', '', v.iva]).getCell(4).numFmt = CLP;
     linea(['Total de la factura', '', '', v.total_con_iva]).getCell(4).numFmt = CLP;
     linea(['IVA retenido por el comprador', '', '', -v.iva]).getCell(4).numFmt = CLP;
-    if (v.descuentos) linea(['Descuentos del EP', '', '', -v.descuentos]).getCell(4).numFmt = CLP;
+    for (const x of epDescs.filter((y) => Number(y.monto) > 0)) linea([`Descuento: ${x.glosa}`, '', '', -Number(x.monto)]).getCell(4).numFmt = CLP;
     linea(['A pagar por transferencia', '', '', v.a_pagar], true).getCell(4).numFmt = CLP;
   }
   if (Math.round(suma('valor')) !== Math.round(Number(ep.bruto))) {
     linea([]);
-    linea([`Atención: la suma de las guías ($${Math.round(suma('valor'))}) no coincide con el bruto guardado del EP.`], true);
+    linea([`Atención: la suma de las guías ($${Math.round(suma('valor'))}) no coincide con el neto guardado del EP.`], true);
   }
 
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -587,7 +583,7 @@ r.post('/eps/:id/conciliar', auth('coordinador'), ah(async (req, res) => {
   if (ep.estado !== 'pagado') return res.status(409).json({ error: 'Solo se concilia un EP pagado' });
   const completo = Number(ep.pago_monto) >= Number(ep.total);
   if (!completo && !(req.body?.observacion || '').trim()) {
-    return res.status(400).json({ error: 'El pago no cubre el total: la observación es obligatoria' });
+    return res.status(400).json({ error: 'El pago no cubre el monto a pagar: la observación es obligatoria' });
   }
   return transicion(req, res, ['pagado'], 'conciliado', {}, 'Revisó transferencia y concilió EP');
 }));

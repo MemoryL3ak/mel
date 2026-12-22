@@ -245,7 +245,7 @@ export default function EstadosPago() {
                     );
                   })}
                   <tr className="tot">
-                    <td>Bruto del período</td><td />
+                    <td>Neto del período</td><td />
                     <td className="num">{sel.n_guias}</td>
                     <td className="num">{fmtKg(sel.kg_total)}</td>
                     <td className="num">{fmtCLP(sel.bruto)}</td>
@@ -296,7 +296,7 @@ export default function EstadosPago() {
                   )}
                   {(sel.descuentos_lineas ?? []).length === 0 ? (
                     <div style={{ color: 'var(--muted)', fontSize: 13 }}>
-                      Sin descuentos en este período: se factura el bruto completo.
+                      Sin descuentos en este período: se paga el neto completo.
                     </div>
                   ) : sel.descuentos_lineas.map((d) => (
                     <div className="pend" key={d.id}>
@@ -326,12 +326,12 @@ export default function EstadosPago() {
 
               <div className="ep-tot">
                 {/* En el mismo orden de la factura de compra, para cotejarla línea a línea. */}
-                <span title="Es el neto de la factura de compra: el valor de la chatarra antes de los descuentos del EP.">Bruto <b>{fmtCLP(sel.bruto)}</b></span>
-                <span title="Se calcula sobre el bruto, como en la factura de compra.">IVA {Number(sel.iva_pct)}% <b>{fmtCLP(sel.iva)}</b></span>
+                <span title="El valor de la chatarra del período, antes de IVA y de los descuentos del EP. Es el neto de la factura de compra.">Neto <b>{fmtCLP(sel.bruto)}</b></span>
+                <span title="Se calcula sobre el neto, como en la factura de compra.">IVA {Number(sel.iva_pct)}% <b>{fmtCLP(sel.iva)}</b></span>
                 <span>Total factura <b>{fmtCLP(sel.total_con_iva)}</b></span>
                 <span title="La venta se documenta con factura de compra: el comprador retiene el IVA y lo entera él.">IVA retenido <b>-{fmtCLP(sel.iva)}</b></span>
                 <span>Descuentos <b style={{ color: sel.descuentos ? 'var(--bad-tx)' : undefined }}>-{fmtCLP(sel.descuentos)}</b></span>
-                <span className="gr" title="Bruto menos descuentos: el IVA lo retiene el comprador y no se transfiere a MEL.">A pagar por transferencia <b>{fmtCLP(sel.a_pagar ?? sel.total)}</b></span>
+                <span className="gr" title="Neto menos descuentos: el IVA lo retiene el comprador y no se transfiere a MEL.">A pagar por transferencia <b>{fmtCLP(sel.a_pagar ?? sel.total)}</b></span>
               </div>
 
               <button className="btn sm" style={{ marginTop: 14 }} onClick={() => setVerGuias(!verGuias)}>
@@ -425,7 +425,7 @@ export default function EstadosPago() {
           <>
             <p style={{ marginTop: 0, color: 'var(--ink-2)' }}>
               Se agregan al estado de pago las {sel.pendientes.n} guía(s) del período que se recepcionaron después de
-              generarlo. El bruto sube de <b>{fmtCLP(sel.bruto)}</b> a <b>{fmtCLP(sel.bruto + sel.pendientes.valor)}</b>.
+              generarlo. El neto sube de <b>{fmtCLP(sel.bruto)}</b> a <b>{fmtCLP(sel.bruto + sel.pendientes.valor)}</b>.
             </p>
             <div className="tbl-wrap" style={{ maxHeight: 260, overflowY: 'auto' }}><table>
               <thead><tr><th>Guía</th><th>Guía MEL</th><th>Fecha</th><th className="num">Valor</th></tr></thead>
@@ -470,7 +470,7 @@ export default function EstadosPago() {
         <Field label="Fecha de presentación" hint="Si se deja vacía, se completa sola al enviar el EP a revisión.">
           <DateField value={f.presentado_el || ''} onChange={(e) => setF({ ...f, presentado_el: e.target.value })} />
         </Field>
-        <Field label="Valor no afecto a IVA (CLP)" hint="Parte del bruto que no paga IVA. Normalmente 0.">
+        <Field label="Valor no afecto a IVA (CLP)" hint="Parte del neto que no paga IVA. Normalmente 0.">
           <input type="number" min="0" value={f.no_afecto_iva ?? 0} onChange={(e) => setF({ ...f, no_afecto_iva: e.target.value })} />
         </Field>
         <Field label="Devolución de anticipo del período (CLP)">
@@ -557,21 +557,21 @@ export default function EstadosPago() {
         </>}>
         {sel && (() => {
           const monto = Number(f.monto);
-          // Se coteja contra el neto: el IVA lo retiene el comprador (factura de
+          // Se coteja contra el monto a pagar (neto menos descuentos): el IVA lo retiene el comprador (factura de
           // compra) y no forma parte de la transferencia a MEL.
           const aPagar = Number(sel.a_pagar ?? sel.total);
           const dif = monto > 0 ? monto - aPagar : null;
           return (
             <>
               <div className="cotejo">
-                <span><small>A pagar (neto del EP)</small><b className="mono">{fmtCLP(aPagar)}</b></span>
+                <span><small>A pagar del EP</small><b className="mono">{fmtCLP(aPagar)}</b></span>
                 <span className="vs">frente a</span>
                 <span><small>Transferido</small><b className="mono">{monto > 0 ? fmtCLP(monto) : '— pendiente —'}</b></span>
               </div>
               {dif != null && dif !== 0 && (
                 <div className={`dif-live ${dif < 0 ? 'bad' : 'ok'}`}>
                   Diferencia: <b>{dif > 0 ? '+' : ''}{fmtCLP(dif)}</b>
-                  {dif < 0 ? ' — el pago no cubre el neto: el Coordinador exigirá una explicación al conciliar.' : ' — se transfirió más que el neto del EP.'}
+                  {dif < 0 ? ' — el pago no cubre el monto a pagar: el Coordinador exigirá una explicación al conciliar.' : ' — se transfirió más que el monto a pagar del EP.'}
                 </div>
               )}
               <small style={{ color: 'var(--muted)', display: 'block', margin: '6px 0 10px' }}>
@@ -594,8 +594,8 @@ export default function EstadosPago() {
           <button className="btn primary" onClick={accion(`/eps/${sel?.id}/conciliar`, { observacion: f.observacion }, 'EP conciliado: ciclo cerrado')}>Conciliar</button>
         </>}>
         <p style={{ marginTop: 0, color: 'var(--ink-2)' }}>
-          Transferencia registrada: <b>{sel && fmtCLP(sel.pago_monto)}</b> contra un neto de <b>{sel && fmtCLP(sel.total)}</b>.
-          {sel && Number(sel.pago_monto) < Number(sel.total) && ' El pago no cubre el total: la observación es obligatoria.'}
+          Transferencia registrada: <b>{sel && fmtCLP(sel.pago_monto)}</b> contra un monto a pagar de <b>{sel && fmtCLP(sel.total)}</b>.
+          {sel && Number(sel.pago_monto) < Number(sel.total) && ' El pago no cubre el monto a pagar: la observación es obligatoria.'}
         </p>
         <Field label="Observación">
           <textarea rows="2" value={f.observacion || ''} onChange={(e) => setF({ ...f, observacion: e.target.value })} placeholder="Ej.: diferencia en revisión con vendor." />
