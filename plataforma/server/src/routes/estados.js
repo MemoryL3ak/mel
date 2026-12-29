@@ -130,7 +130,8 @@ function pub(ep, cfg, acumuladoAnterior = 0) {
   // (comisiones, pallets, servicios) se rebajan después, del pago. Así cuadra
   // con la factura (EDP N° 10: neto $242.535.468, IVA $46.081.739, total
   // $288.617.207, IVA retenido, descuento $13.836.787, a pagar $228.698.681).
-  // Antes se calculaba sobre el neto con descuentos y daba $43.452.749.
+  // La hoja imprimible (DocumentoEP.jsx) no usa este IVA: el formulario de MEL
+  // lo calcula sobre el neto ya con descuentos.
   const afecto = Math.max(bruto - noAfecto, 0);
   const ivaPct = Number(cfg.iva_pct);
   const iva = Math.round((afecto * ivaPct) / 100);

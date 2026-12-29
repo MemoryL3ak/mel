@@ -25,6 +25,14 @@ const Fila = ({ glosa, valor, sangria, dato, fuerte }) => (
 
 export default function DocumentoEP({ ep, contrato }) {
   const actualizado = Number(contrato.monto_original) + Number(contrato.modificaciones);
+  // En esta hoja el IVA va sobre el neto a facturar, ya con los descuentos: así
+  // es el formulario de MEL (EDP N° 8: neto $88.014.832, IVA $16.722.818, total
+  // $104.737.650). No es el IVA de la factura de compra, que va sobre el neto sin
+  // descuentos ($114.607.339 en ese mismo EDP) y es el que muestran la pantalla
+  // del estado de pago y su Excel (`ep.iva`, `ep.total_con_iva`).
+  const neto = Number(ep.total);
+  const afecto = Math.max(neto - Number(ep.no_afecto_iva ?? 0), 0);
+  const iva = Math.round((afecto * Number(ep.iva_pct)) / 100);
   return (
     <div className="doc-ep">
       <div className="d-pres">
@@ -86,12 +94,9 @@ export default function DocumentoEP({ ep, contrato }) {
         <tbody>
           <tr><td colSpan="3" className="d-sec">CÁLCULO IVA</td></tr>
           <Fila glosa="VALOR NO AFECTO A IVA" valor={clp(ep.no_afecto_iva)} sangria dato />
-          {/* El IVA va sobre el valor de la chatarra antes de los descuentos del
-              EP, como en la factura de compra; por eso el afecto puede ser mayor
-              que el neto a facturar de arriba. */}
-          <Fila glosa={Number(ep.descuentos) > 0 ? 'VALOR AFECTO A IVA (antes de descuentos)' : 'VALOR AFECTO A IVA'} valor={clp(ep.afecto_iva)} sangria />
-          <Fila glosa={`IVA ${Number(ep.iva_pct)}%`} valor={clp(ep.iva)} sangria />
-          <Fila glosa="TOTAL NETO MÁS IVA" valor={clp(ep.total_con_iva)} fuerte />
+          <Fila glosa="VALOR AFECTO A IVA" valor={clp(afecto)} sangria />
+          <Fila glosa={`IVA ${Number(ep.iva_pct)}%`} valor={clp(iva)} sangria />
+          <Fila glosa="TOTAL NETO MÁS IVA" valor={clp(neto + iva)} fuerte />
         </tbody>
       </table>
 
