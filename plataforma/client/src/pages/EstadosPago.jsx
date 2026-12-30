@@ -16,7 +16,9 @@ const CICLO = ['generado', 'en_revision', 'firmado', 'facturado', 'pagado', 'con
 const CICLO_LBL = { generado: 'Generado', en_revision: 'Revisión', firmado: 'Firmado', facturado: 'Facturado', pagado: 'Pagado', conciliado: 'Conciliado' };
 
 function Pasos({ estado }) {
-  const idx = estado === 'con_ajustes' ? 1 : CICLO.indexOf(estado);
+  // Conciliado es el cierre: no queda nada en curso, así que todos los pasos van
+  // con su ✓. Marcado como paso actual parecía que faltaba una aprobación.
+  const idx = estado === 'conciliado' ? CICLO.length : estado === 'con_ajustes' ? 1 : CICLO.indexOf(estado);
   return (
     <div className="steps">
       {CICLO.map((s, i) => (
